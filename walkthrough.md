@@ -1,3 +1,19 @@
+# NVIDIA Lightning Fallback Timeout (B3)
+
+Branch `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524).
+
+## What changed
+- `src/swarm/providers/nvidia.ts`: `lightningWindowMs` now bounds `requestedTimeout` (options timeout, config timeout, or the profile default 360s) by the run deadline instead of always using `quantLightningFallbackTimeoutMs` (360s). This matches the other adapters and lets the page fail on its own window so the page retry can run.
+- `src/swarm/providers/nvidia.test.ts`: regression test sends `timeoutMs: 100_000` to the a1 Lightning fallback and asserts the captured timeout is 100,000ms, not 360ms.
+- a2 Super-VL high-thinking reserve: current value is **21,504 tokens**, from `nvidiaProfile.modelOutputProfiles` super-vl base `reasoningReserveTokens: 6,144` × `THINKING_RESERVE_MULTIPLIERS.high: 3.5` in `seatOutputBudget.ts`; `resolveSeatThinkingLevel` picks high via the a2 `marketProposer` super-vl roleModelPatch. Wire cap is 24,576. Correct, no change.
+
+## Test results
+- `npm run lint` (`tsc --noEmit`) exit 0.
+- Focused suites 88/88 pass: `nvidia.test.ts`, `profiles.test.ts`, `seatOutputBudget.test.ts`, `analystThinkingBudget.test.ts`, `seatToolLoop.test.ts`.
+- Full `npm run test:unit`: 375 files pass / 43 fail; 3,412 passed / 66 failed / 6 skipped. 42 failing files also fail on baseline `05d04ac1` (pre-existing profile/removed-provider, stale repro, shadow expectation/timeout, and 5s timeout flakes). Extra `evidencePlanner.test.ts` timed out under full load and passes standalone (12/12).
+
+---
+
 # Paging Fit + Failover Schema Fixes (B1, B5)
 
 Branch `fix/paging-fit-failover-schema` from merged main `00e45703` (#523).

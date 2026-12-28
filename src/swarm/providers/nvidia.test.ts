@@ -387,7 +387,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('gives the a1 lightning fallback the full 360s seat window even when called with 100s', async () => {
+    it('uses the caller-requested timeout on the a1 lightning fallback instead of 360s', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -410,7 +410,8 @@ describe('NvidiaAdapter', () => {
                 role: 'Quant Proposer',
                 timeoutMs: 100_000
             });
-            expect(capturedTimeouts).toEqual([NVIDIA_REASONING_SEAT_TIMEOUT_MS]);
+            expect(capturedTimeouts).toEqual([100_000]);
+            expect(capturedTimeouts).not.toEqual([NVIDIA_REASONING_SEAT_TIMEOUT_MS]);
         } finally {
             timeoutSpy.mockRestore();
         }

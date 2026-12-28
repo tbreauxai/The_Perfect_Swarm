@@ -84,7 +84,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         const modelProfile = seatProfile.outputProfile;
         const isProposer = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
         const isMarketProposer = isNvidiaMarketProposerSeat('nvidia', options.agentId, options.role);
-        // a1's NVIDIA lightning fallback is a single attempt with the full seat window.
+        // a1's NVIDIA lightning fallback is a single attempt that respects the caller's requested timeout.
         const isQuantLightningFallback =
             isNvidiaQuantSeat('nvidia', options.agentId, options.role) &&
             /lightning/i.test(String(options.modelName || ''));
@@ -142,7 +142,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             : undefined;
         const lightningWindowMs = isQuantLightningFallback
             ? Math.min(
-                policy.quantTimeoutMs!,
+                requestedTimeout,
                 ...(runRemainingMs !== undefined ? [runRemainingMs] : [])
             )
             : undefined;

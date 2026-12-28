@@ -1,3 +1,24 @@
+# NVIDIA Lightning Fallback Timeout (B3) (2026-12-28)
+
+Branch: `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524). No change to flags, roster, thinking, provider profile values, board, pick lists, shortlist, schema, migrations, Qdrant, deploy, or merge.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Checked main `05d04ac1`: B3 timeout remains; `NvidiaAdapter` overrides the a1 Lightning fallback timeout to `quantLightningFallbackTimeoutMs` (360s) and ignores the caller timeout.
+- [x] Checked a2 Super-VL high-thinking reserve: 21,504 tokens (super-vl base 6,144 × high multiplier 3.5 in `seatOutputBudget.ts`); correct, no change.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] `src/swarm/providers/nvidia.ts`: a1 Lightning fallback now uses the caller-requested timeout (options/config/default 360s) bounded by the run deadline, instead of always using 360s.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Updated `src/swarm/providers/nvidia.test.ts`: a 100s caller timeout on the a1 Lightning fallback stays 100s, not 360s.
+- [x] `npm run lint` exit 0; focused provider suites 88/88 pass. Full unit: 375 files pass / 43 fail; 42 failing files match baseline `05d04ac1`; extra `evidencePlanner.test.ts` timeout flake passes standalone.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [ ] No merge or deploy.
+
+---
+
 # Paging Fit + Failover Schema Fixes (B1, B5) (2026-12-28)
 
 Branch: `fix/paging-fit-failover-schema` from merged main `00e45703` (#523). No change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking levels, provider profile values, schema, migrations, Qdrant, deploy, or merge.
