@@ -695,7 +695,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     lessonCitations,
   });
 
-  const namedNoPlayPrefixes = [SHADOW_INSUFFICIENT_APPROVED_LEGS, 'manager_unapproved_pick'];
+  const namedNoPlayPrefixes = [SHADOW_INSUFFICIENT_APPROVED_LEGS, 'manager_unapproved_pick', 'no_gate_eligible_rows'];
   const namedNoPlayReason = (value: unknown): string => {
     if (typeof value !== 'string') return '';
     const trimmed = value.trim();

@@ -45,6 +45,10 @@ import {
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
 import { splitLessonsPromptBlock } from './lessons.ts';
+import {
+  buildProposerShortlist,
+  type ProposerShortlistResult,
+} from './proposerShortlist.ts';
 
 /** Compact system instructions for lesson-only pages (no slate/board context). */
 export const LESSON_ONLY_SCORECARD_SYSTEM_INSTRUCTION = 'Return JSON only for a lesson-only scorecard page.';
@@ -91,6 +95,42 @@ export function fitRepairPromptForSeat(params: {
   return base;
 }
 
+/**
+ * Renders the paged proposer pickable slate from the gate-aware shortlist.
+ * Every offered row is listed in R# order with no cap. Rows outside this list
+ * stay in the full-board context only and are not pickable. Missing row_math
+ * (shortlist bypassed) keeps the legacy full slate unchanged.
+ */
+function buildPagedPickableSlateBlock(shortlist: ProposerShortlistResult): string {
+  if (shortlist.bypassed) return '';
+  if (shortlist.offeredRowIds.length === 0) {
+    return (
+      'Pickable Slate (no gate-eligible rows: no_gate_eligible_rows; no row is pickable):\n(none)\n\n' +
+      'Every row below is context only and NOT pickable. Do not emit any pick.'
+    );
+  }
+  const lineByRow = new Map<string, string>();
+  for (const header of shortlist.headers) {
+    for (const option of header.options || []) {
+      const rowId = String(option.id || '').trim().toUpperCase();
+      if (!rowId) continue;
+      lineByRow.set(
+        rowId,
+        `${rowId} | event_id=${header.eventId} | ${header.away} @ ${header.home} | ${option.text}`,
+      );
+    }
+  }
+  const offeredLines = shortlist.offeredRowIds
+    .map((rowId) => lineByRow.get(String(rowId).trim().toUpperCase()))
+    .filter((line): line is string => Boolean(line));
+  if (offeredLines.length === 0) return '';
+  return (
+    'Pickable Slate (ONLY these gate-passing rows are offered; pick rows ONLY from this list, in R# order):\n' +
+    `${offeredLines.join('\n')}\n\n` +
+    'Pick ONLY row ids from the Pickable Slate above. The full board below (Game Slate, Unified Matchup Dossier Rows, Snapshot Context, and Freshness) is context only; rows outside the Pickable Slate are NOT offered and are NOT pickable.'
+  );
+}
+
 export function fitProposerSeatContent(params: {
   snapshot: ShadowSnapshot;
   seat: 'a1' | 'a2';
@@ -130,6 +170,8 @@ export function fitProposerSeatContent(params: {
   const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
   const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
   const boardFreshness = params.boardFreshness || buildSnapshotBoardFreshness(snapshot);
+  const shortlist = buildProposerShortlist({ snapshot, boardFreshness });
+  const pickableSlateBlock = buildPagedPickableSlateBlock(shortlist);
   // Same paged wrapper as the live trigger (analystExecution paged compose): compact
   // task section, terse role line, compact dossier, and no per-page freshness/context
   // bloat. Snapshot Context is added only on the first attempt when it still pages;
@@ -185,8 +227,9 @@ export function fitProposerSeatContent(params: {
         ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
         : '';
     }
+    const pickableSection = pickableSlateBlock ? `\n\n${pickableSlateBlock}` : '';
     return (
-      `${base}\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
+      `${base}\n\nFull Slate Part ${page.index + 1}/${page.total}${pickableSection}\n\nGame Slate:\n${page.headersText}` +
       `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}` +
       snapshotContextSection +
       freshnessSection
