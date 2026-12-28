@@ -34,7 +34,6 @@ import {
 import { normalizeInjurySummary } from '../../src/swarm/injuryState.ts';
 import {
   buildProposerShortlist,
-  filterContextTextToShortlist,
   type ProposerShortlistResult,
 } from './proposerShortlist.ts';
 
@@ -129,25 +128,20 @@ function escapeContextRegex(value: string): string {
  * gets the same substantive context as the unpaged prompt on the page that
  * carries that event. Lines with no event id are spread round-robin over the
  * slate events, so every line reaches exactly one page and nothing is dropped.
+ * The context stays on the full board; only the pickable slate is narrowed.
  */
 export function buildPagedSnapshotContextMap(
   snapshot: ShadowSnapshot,
-  boardFreshness?: ShadowBoardFreshness,
+  _boardFreshness?: ShadowBoardFreshness,
 ): PagedSnapshotContextMap {
-  const shortlist = snapshot.rowMath
-    ? buildProposerShortlist({ snapshot, boardFreshness })
-    : null;
-  const shortlistActive = Boolean(shortlist && !shortlist.bypassed);
-  const headers = shortlistActive ? shortlist!.headers : parseGameHeaders(snapshot.data, undefined);
-  const eventIds = shortlistActive
-    ? [...shortlist!.offeredEventIds]
-    : Array.from(
-        new Set(
-          [...headers.map((header) => header.eventId), ...(snapshot.eventIds || [])]
-            .map((id) => String(id || '').trim())
-            .filter(Boolean),
-        ),
-      );
+  const headers = parseGameHeaders(snapshot.data, undefined);
+  const eventIds = Array.from(
+    new Set(
+      [...headers.map((header) => header.eventId), ...(snapshot.eventIds || [])]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean),
+    ),
+  );
   const extraByEvent = new Map<string, string[]>();
   const gapsByEvent = new Map<string, string[]>();
   for (const id of eventIds) {
@@ -155,7 +149,6 @@ export function buildPagedSnapshotContextMap(
     gapsByEvent.set(id.toLowerCase(), []);
   }
   if (eventIds.length === 0) return { eventIds, extraByEvent, gapsByEvent };
-  const offeredEventSet = new Set(eventIds.map((id) => id.toLowerCase()));
   const patterns = eventIds
     .map((id) => ({
       id,
@@ -168,11 +161,7 @@ export function buildPagedSnapshotContextMap(
     }
     return null;
   };
-  const rawExtraContext = buildExtraSnapshotContext(snapshot.data);
-  const extraContext = shortlistActive
-    ? filterContextTextToShortlist(rawExtraContext, shortlist!.offeredEventIds, shortlist!.offeredRowIds)
-    : rawExtraContext;
-  const extraLines = extraContext.split(/\r?\n/);
+  const extraLines = buildExtraSnapshotContext(snapshot.data).split(/\r?\n/);
   const units: Array<{ lines: string[] }> = [];
   let section = '';
   let pendingHeader: string | null = null;
@@ -224,7 +213,6 @@ export function buildPagedSnapshotContextMap(
   const snapshotCheck = validateShadowSnapshotContext(snapshot);
   for (const entry of snapshotCheck.dataGaps) {
     const key = String(entry.eventId || '').toLowerCase();
-    if (shortlistActive && !offeredEventSet.has(key)) continue;
     const bucket = gapsByEvent.get(key);
     if (!bucket) continue;
     for (const gap of entry.gaps) bucket.push(`[${entry.eventId}] ${gap}`);
@@ -267,25 +255,8 @@ export function buildSlateSection(
   const maxOptions = Math.max(1, ...headers.map((header) => (header.options || []).length));
   const rendered = renderHeaders(headers, Number.MAX_SAFE_INTEGER, maxOptions);
   const { extra, gapLines } = buildSnapshotExtraContextParts(snapshot);
-  const allGapLines = shortlist.bypassed ? gapLines : [] as string[];
-  if (!shortlist.bypassed) {
-    const gapParts: string[] = [];
-    for (const line of gapLines) {
-      const match = line.match(/^\[([^\]]+)\]/);
-      if (!match) {
-        gapParts.push(line);
-        continue;
-      }
-      const eventId = match[1]!.trim().toLowerCase();
-      if (shortlist.offeredEventIds.some((id) => id.toLowerCase() === eventId)) gapParts.push(line);
-    }
-    allGapLines.push(...gapParts);
-  }
-  const filteredExtra = shortlist.bypassed
-    ? extra
-    : filterContextTextToShortlist(extra, shortlist.offeredEventIds, shortlist.offeredRowIds);
-  const gapBlock = allGapLines.length > 0 ? `Snapshot Data Gaps:\n${allGapLines.join('\n')}` : '';
-  const contextParts = [filteredExtra, gapBlock].filter(Boolean);
+  const gapBlock = gapLines.length > 0 ? `Snapshot Data Gaps:\n${gapLines.join('\n')}` : '';
+  const contextParts = [extra, gapBlock].filter(Boolean);
   const contextBlock = contextParts.length > 0
     ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
     : '';
@@ -328,9 +299,7 @@ export function buildProposerSeatPrompt(
       ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     distinctGameHardRule;
-  const freshnessSection = shortlist.bypassed
-    ? formatBoardFreshnessPrompt(freshness)
-    : formatBoardFreshnessPrompt(freshness, { rowIds: shortlist.offeredRowIds });
+  const freshnessSection = formatBoardFreshnessPrompt(freshness);
   const lessonsSection = lessonsBlock?.trim() ? `\n\n${lessonsBlock.trim()}` : '';
   const prompt =
     `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleEmphasis}${lessonsSection}${slateSection}${freshnessSection}` +

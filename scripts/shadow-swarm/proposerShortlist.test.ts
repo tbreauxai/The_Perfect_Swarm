@@ -4,8 +4,6 @@ import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import {
   buildProposerShortlist,
   classifyProposerRow,
-  filterContextTextToShortlist,
-  PROPOSER_SHORTLIST_MAX_ROWS,
 } from './proposerShortlist.ts';
 import { buildProposerSeatPrompt, buildSlateSection, buildCriticSeatPrompt, buildManagerSeatPrompt } from './prompts.ts';
 import { buildLockedPick } from './daily.ts';
@@ -169,7 +167,6 @@ describe('gate-aware proposer shortlist', () => {
     expect(shortlist.dropped).toEqual([]);
     expect(shortlist.bypassed).toBe(false);
     expect(shortlist.bypassReason).toBeNull();
-    expect(shortlist.capApplied).toBe(false);
     expect(shortlist.headers.flatMap((header) => header.options.map((option) => option.id))).toEqual([
       'R1',
       'R2',
@@ -404,8 +401,8 @@ describe('gate-aware proposer shortlist', () => {
     expect(boundaryShortlist.offeredRowIds).toContain('R2');
   });
 
-  it('caps the shortlist at 16 rows in R# order with over_shortlist_cap', () => {
-    const games: GameSpec[] = Array.from({ length: 20 }, (_, index) => {
+  it('offers every gate-passing row on a 40+ row board with no cap and keeps all rows in context', () => {
+    const games: GameSpec[] = Array.from({ length: 42 }, (_, index) => {
       const rowId = `R${index + 1}`;
       return {
         id: `nba-${index + 1}`,
@@ -415,7 +412,7 @@ describe('gate-aware proposer shortlist', () => {
       };
     });
     const rowMath: Record<string, RowMathSpec> = {};
-    for (let index = 1; index <= 20; index += 1) {
+    for (let index = 1; index <= 42; index += 1) {
       rowMath[`R${index}`] = {
         market: 'SPR',
         side: 'home',
@@ -428,19 +425,23 @@ describe('gate-aware proposer shortlist', () => {
     const snapshot = makeSnapshot({ games, rowMath });
     const board = boardFor(snapshot);
     const shortlist = buildProposerShortlist({ snapshot, boardFreshness: board });
-    expect(PROPOSER_SHORTLIST_MAX_ROWS).toBe(16);
-    expect(shortlist.offeredRowIds).toEqual(Array.from({ length: 16 }, (_, index) => `R${index + 1}`));
-    expect(shortlist.capApplied).toBe(true);
-    expect(shortlist.offeredEventIds).toHaveLength(16);
-    expect(shortlist.dropped).toHaveLength(4);
-    expect(shortlist.dropped.map((row) => row.rowId)).toEqual(['R17', 'R18', 'R19', 'R20']);
-    for (const row of shortlist.dropped) {
-      expect(row).toEqual({ rowId: row.rowId, reason: 'over_shortlist_cap', detail: 'cap=16' });
-    }
+    const allRowIds = Array.from({ length: 42 }, (_, index) => `R${index + 1}`);
+    expect(shortlist.offeredRowIds).toEqual(allRowIds);
+    expect(shortlist.offeredEventIds).toHaveLength(42);
+    expect(shortlist.dropped).toEqual([]);
+    expect(shortlist.entries).toHaveLength(42);
+    expect(shortlist.headers.flatMap((header) => header.options.map((option) => option.id))).toEqual(allRowIds);
 
-    const legacy = buildProposerShortlist({ snapshot, boardFreshness: board, maxRows: 3 });
-    expect(legacy.offeredRowIds).toEqual(['R1', 'R2', 'R3']);
-    expect(legacy.capApplied).toBe(true);
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
+    const pickable = prompt.slice(prompt.indexOf('Game Slate:'), prompt.indexOf('Snapshot Context:'));
+    for (const rowId of allRowIds) {
+      expect(pickable).toContain(`${rowId} SPR Home`);
+    }
+    const context = prompt.slice(prompt.indexOf('Snapshot Context:'), prompt.indexOf('Row Freshness ('));
+    for (const rowId of allRowIds) {
+      expect(context).toContain(`${rowId}:SPR Home`);
+    }
+    expect(context).toContain('=== GAME DOSSIER: nba-42 ===');
   });
 
   it('keeps the legacy full slate only when row_math is absent', () => {
@@ -448,7 +449,6 @@ describe('gate-aware proposer shortlist', () => {
     const shortlist = buildProposerShortlist({ snapshot });
     expect(shortlist.bypassed).toBe(true);
     expect(shortlist.bypassReason).toBe('row_math_missing');
-    expect(shortlist.capApplied).toBe(false);
     expect(shortlist.dropped).toEqual([]);
     expect(shortlist.offeredRowIds).toEqual(['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
     expect(shortlist.offeredEventIds).toEqual(['nba-1', 'nfl-1', 'nhl-1']);
@@ -473,7 +473,6 @@ describe('gate-aware proposer shortlist', () => {
     expect(shortlist.entries).toEqual([]);
     expect(shortlist.bypassed).toBe(false);
     expect(shortlist.bypassReason).toBe('no_gate_eligible_rows');
-    expect(shortlist.capApplied).toBe(false);
     expect(shortlist.dropped).toHaveLength(6);
     expect(shortlist.dropped.every((row) => row.reason === 'engine_veto')).toBe(true);
     const slate = buildSlateSection(snapshot, board);
@@ -483,7 +482,7 @@ describe('gate-aware proposer shortlist', () => {
     expect(slate.text).not.toContain('R6 ML');
   });
 
-  it('filters context and dossier Rows lines to the offered rows', () => {
+  it('keeps full board context and dossier Rows lines while narrowing only the pickable slate', () => {
     const snapshot = makeSnapshot({
       rowMath: {
         ...defaultRowMath(),
@@ -492,39 +491,22 @@ describe('gate-aware proposer shortlist', () => {
     });
     const board = boardFor(snapshot);
     const shortlist = buildProposerShortlist({ snapshot, boardFreshness: board });
-    expect(shortlist.offeredRowIds).not.toContain('R2');
+    expect(shortlist.offeredRowIds).toEqual(['R1', 'R3', 'R4', 'R5', 'R6']);
     expect(shortlist.offeredEventIds).toEqual(['nba-1', 'nfl-1', 'nhl-1']);
+    expect(shortlist.entries).toHaveLength(3);
     const prompt = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', undefined, undefined, board).prompt;
-    expect(prompt).toContain('Rows: R1:SPR Home One -2.5(-110)');
-    expect(prompt).not.toContain('R2:ML Home One(-140)');
-    expect(prompt).not.toContain('R2 ML Home One(-140)');
-
-    const contextText = [
-      '=== MATCHUP & ENVIRONMENTAL INTEL ===',
-      'Matchup: Away One @ Home One [basketball_nba, nba-1, 2026-12-27T19:00:00.000Z]',
-      'Matchup: Away Two @ Home Two [basketball_nba, nfl-1, 2026-12-27T19:00:00.000Z]',
-      '',
-      '=== CRITICAL INJURIES & SCRATCHES ===',
-      '[nba-1] Away One @ Home One: Home: J. Smith (questionable, ankle)',
-      '[nfl-1] Away Two @ Home Two: Home: J. Smith (questionable, ankle)',
-      '',
-      '=== GAME DOSSIER: nba-1 ===',
-      'Rows: R1:SPR Home One -2.5(-110) | R2:ML Home One(-140)',
-      'Market: SPR Home One -2.5(-110) / ML Home One(-140) | as of 2026-12-27T14:30:00.000Z',
-      '',
-      '=== GAME DOSSIER: nfl-1 ===',
-      'Rows: R3:SPR Home Two -1.5(-110) | R4:TOT Over 44.5(-110)',
-      'Market: SPR Home Two -1.5(-110) | as of 2026-12-27T14:30:00.000Z',
-    ].join('\n');
-    const filtered = filterContextTextToShortlist(contextText, ['nba-1'], ['R1']);
-    expect(filtered).toContain('Matchup: Away One @ Home One');
-    expect(filtered).not.toContain('Matchup: Away Two @ Home Two');
-    expect(filtered).toContain('[nba-1] Away One @ Home One');
-    expect(filtered).not.toContain('[nfl-1]');
-    expect(filtered).toContain('=== GAME DOSSIER: nba-1 ===');
-    expect(filtered).toContain('Rows: R1:SPR Home One -2.5(-110)');
-    expect(filtered).not.toContain('R2:ML Home One(-140)');
-    expect(filtered).not.toContain('=== GAME DOSSIER: nfl-1 ===');
+    const pickable = prompt.slice(prompt.indexOf('Game Slate:'), prompt.indexOf('Snapshot Context:'));
+    expect(pickable).toContain('R1 SPR Home One -2.5(-110)');
+    expect(pickable).not.toContain('R2 ML Home One(-140)');
+    const context = prompt.slice(prompt.indexOf('Snapshot Context:'), prompt.indexOf('Row Freshness ('));
+    expect(context).toContain('Rows: R1:SPR Home One -2.5(-110) | R2:ML Home One(-140)');
+    expect(context).toContain('=== GAME DOSSIER: nba-1 ===');
+    expect(context).toContain('=== GAME DOSSIER: nfl-1 ===');
+    expect(context).toContain('=== GAME DOSSIER: nhl-1 ===');
+    expect(context).toContain('R2:ML Home One(-140)');
+    const freshness = prompt.slice(prompt.indexOf('Row Freshness ('), prompt.indexOf('Engine veto:'));
+    expect(freshness).toContain('R1:');
+    expect(freshness).toContain('R2:');
   });
 
   it('gives both seats the same shortlist, keeps the full board for critic/manager, and locks 3 legs from 3 distinct eligible events', () => {
@@ -542,14 +524,17 @@ describe('gate-aware proposer shortlist', () => {
 
     const a1 = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     const a2 = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', undefined, undefined, board).prompt;
-    const slateOf = (prompt: string) =>
-      prompt.slice(prompt.indexOf('Game Slate:'), prompt.indexOf('Row Freshness ('));
-    expect(slateOf(a1)).toBe(slateOf(a2));
+    const pickableOf = (prompt: string) =>
+      prompt.slice(prompt.indexOf('Game Slate:'), prompt.indexOf('Snapshot Context:'));
+    expect(pickableOf(a1)).toBe(pickableOf(a2));
     for (const offered of ['R1', 'R3', 'R4', 'R5']) {
-      expect(slateOf(a1)).toContain(offered);
+      expect(pickableOf(a1)).toContain(offered);
     }
-    expect(slateOf(a1)).not.toContain('R2:ML Home One');
-    expect(slateOf(a1)).not.toContain('R6:ML Home Three');
+    expect(pickableOf(a1)).not.toContain('R2 ML Home One');
+    expect(pickableOf(a1)).not.toContain('R6 ML Home Three');
+    const contextOfA1 = a1.slice(a1.indexOf('Snapshot Context:'), a1.indexOf('Row Freshness ('));
+    expect(contextOfA1).toContain('R2:ML Home One(-140)');
+    expect(contextOfA1).toContain('R6:ML Home Three(-130)');
 
     const dossier = parseSnapshotUnifiedDossier(snapshot.data);
     const analystReports = [
