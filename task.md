@@ -1,3 +1,15 @@
+# Gemini Cross-Repo Audit Fixes (B6, B9, B10)
+
+Branch: `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`. No merge, deploy, schema, migration, Qdrant write, roster, or thinking change.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Checked B6/B9/B10 against current main `af0b56aa`; all three still present or partly present.
+- [x] B6: `sourceDateFromMs` and the header commence fallback used UTC dates; changed both to America/Chicago slate dates.
+- [x] B9: spread sign mirroring flipped explicit same-side zero-crossing moves; restricted mirroring to explicit opposite-side or bare one-sided home quotes.
+- [x] B10: compact dossier now computes a single-row pool from its own implied price; single-row regression updated. DuelOdds `singlePick.resolveCitedRow` handled in separate DuelOdds PR.
+
+---
+
 # Remove Invented Completion-Token Caps
 
 Branch: `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). No merge, deploy, flag, env, migration, or odds pull.

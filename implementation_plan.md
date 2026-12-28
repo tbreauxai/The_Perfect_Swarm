@@ -1,3 +1,13 @@
+# Gemini Cross-Repo Audit Fixes (B6, B9, B10)
+
+Branch `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`. Small correctness fixes only; no change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking, schema, migrations, Qdrant writes, deploy, or merge. All fixes keep swarm inputs semantically unchanged except correcting stale-date classification, zero-crossing movement direction, and single-row market percentage.
+
+- B6: route every timestamp-to-slate-date conversion in shadow line freshness through America/Chicago (`chicagoSlateDateFromMs`) and add an evening-CT regression.
+- B9: keep explicit same-side spread moves that cross zero in row perspective; mirror only explicit opposite-side or bare one-sided home quotes; add a known move each direction with Critic and engine-veto assertions.
+- B10: compute compact vig-free value for a single-row pool from raw implied probability; fix DuelOdds `resolveCitedRow` to return a row only when the token maps to exactly one event, with a regression test, in a separate DuelOdds PR.
+
+---
+
 # Remove Invented Completion-Token Caps
 
 Branch: `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). Scope: remove swarm-invented completion-token caps; keep real provider limits (Groq prompt chars/TPM, Gemini window, input caps); keep reasoning reserve only where a cap binds; trim lessons then low-priority blocks on real-limit overflow instead of failing seats; add regressions. No merge, deploy, flag, env, migration, or odds pull.
