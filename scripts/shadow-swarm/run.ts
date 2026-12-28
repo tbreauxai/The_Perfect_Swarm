@@ -130,6 +130,8 @@ import type {
 
 /** Per-seat time budget. A slow seat fails with a named reason without stopping other seats. */
 export const DEFAULT_SEAT_TIMEOUT_MS = 360_000;
+/** Local shadow proposer (a1, a2) seat budget: 13 pages at about 51 s each. */
+export const DEFAULT_PROPOSER_SEAT_TIMEOUT_MS = 900_000;
 /** Back-compat alias: timeoutMs now maps to the per-seat budget. */
 export const DEFAULT_SHADOW_TIMEOUT_MS = DEFAULT_SEAT_TIMEOUT_MS;
 
@@ -2824,10 +2826,13 @@ export async function runShadowSwarm(
 ): Promise<ShadowRunReport> {
   assertShadowSnapshotContextComplete(snapshot);
   const runId = options.runId || `shadow-${randomUUID()}`;
-  const seatTimeoutMs =
+  const explicitSeatTimeoutMs =
     options.seatTimeoutMs && options.seatTimeoutMs > 0
       ? options.seatTimeoutMs
-      : (options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_SEAT_TIMEOUT_MS);
+      : (options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : undefined);
+  // Only the proposers get the longer default budget; critic and manager stay at 360 s.
+  const proposerSeatTimeoutMs = explicitSeatTimeoutMs ?? DEFAULT_PROPOSER_SEAT_TIMEOUT_MS;
+  const seatTimeoutMs = explicitSeatTimeoutMs ?? DEFAULT_SEAT_TIMEOUT_MS;
   const runTimeoutMs = options.runTimeoutMs && options.runTimeoutMs > 0 ? options.runTimeoutMs : undefined;
   const controller = new AbortController();
   const timeout = runTimeoutMs ? setTimeout(() => controller.abort(), runTimeoutMs) : undefined;
@@ -2992,7 +2997,7 @@ export async function runShadowSwarm(
         ...(analystMaxTokens ? { maxTokens: analystMaxTokens, maxTokensCap: analystMaxTokens } : {}),
         runId,
         signal: controller.signal,
-        seatTimeoutMs,
+        seatTimeoutMs: proposerSeatTimeoutMs,
         snapshot,
         agents,
         keyedProviders: keyedSeatProviders,
@@ -3017,7 +3022,7 @@ export async function runShadowSwarm(
         ...(analystMaxTokens ? { maxTokens: analystMaxTokens, maxTokensCap: analystMaxTokens } : {}),
         runId,
         signal: controller.signal,
-        seatTimeoutMs,
+        seatTimeoutMs: proposerSeatTimeoutMs,
         snapshot,
         agents,
         keyedProviders: keyedSeatProviders,

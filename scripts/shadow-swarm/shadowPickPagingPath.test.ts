@@ -27,7 +27,7 @@ import { fitProposerSeatContent } from './seatContent.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { buildProposerShortlist } from './proposerShortlist.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
-import { runShadowSwarm } from './run.ts';
+import { DEFAULT_PROPOSER_SEAT_TIMEOUT_MS, DEFAULT_SEAT_TIMEOUT_MS, runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
 
 const SIGNALS = [
@@ -420,6 +420,89 @@ describe('local shadow pick uses the live trigger paging path', () => {
       }
     }
   });
+
+  it('uses a 900 s proposer seat budget and ends with a named timeout reason when it is exceeded', async () => {
+    expect(DEFAULT_PROPOSER_SEAT_TIMEOUT_MS).toBe(900_000);
+    expect(DEFAULT_SEAT_TIMEOUT_MS).toBe(360_000);
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const picks = ['R1', 'R7', 'R13'];
+    const cardFor = (seat: string, promptText: string) => {
+      const pageMatch = /Full Slate Part\s+(\d+)\s*\/\s*(\d+)/i.exec(promptText);
+      const isFirst = !pageMatch || Number(pageMatch[1]) === 1;
+      return JSON.stringify({
+        seat,
+        picks: isFirst ? picks.map((row) => ({ row, note: 'clean edge' })) : [],
+        ...(isFirst ? { parlay: { rows: picks, targetFit: 'in' } } : {}),
+        status: isFirst ? 'ok' : 'no_play',
+        key_risk: 'line move',
+        confidence: 0.6,
+      });
+    };
+    let onSecondPage = 0;
+    let releaseSecondPage!: () => void;
+    const bothOnSecondPage = new Promise<void>((resolve) => {
+      releaseSecondPage = resolve;
+    });
+    const hangOnSecondPage = (options: any) => new Promise<never>((_, reject) => {
+      onSecondPage += 1;
+      if (onSecondPage >= 2) releaseSecondPage();
+      options.signal?.addEventListener('abort', () => reject(new Error('seat budget aborted')), { once: true });
+    });
+    for (const provider of ['gemini', 'groq', 'openrouter'] as const) {
+      ProviderRegistry.register({
+        providerName: provider,
+        async call(options: any) {
+          const role = String(options.role || '');
+          const prompt = String(options.prompt || '');
+          const page = Number((/Full Slate Part\s+(\d+)\s*\/\s*(\d+)/i.exec(prompt) || [])[1] || 1);
+          if (/quant/i.test(role)) return page === 1 ? cardFor('a1', prompt) : hangOnSecondPage(options);
+          if (/market/i.test(role)) return page === 1 ? cardFor('a2', prompt) : hangOnSecondPage(options);
+          if (/critic|risk/i.test(role)) {
+            const rows = Array.from(prompt.matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim)).map((m) => String(m[1] || '').toUpperCase());
+            return JSON.stringify({ seat: 'critic', verdicts: rows.map((row) => ({ row, verdict: 'approve', note: 'clean leg' })) });
+          }
+          return JSON.stringify({
+            ui_title: 'Shadow final',
+            summary: 'Best three legs: R1, R7, R13.',
+            picks: picks.map((row) => ({ row, reason: 'clean edge' })),
+            wageringPass: false,
+            winProbability: 0.71,
+            criticApproved: true,
+            scorecards: [],
+            components: [],
+          });
+        },
+      } as any);
+    }
+    // Capture the proposer seat-budget timers (900000 ms) and fire them after page 2 starts.
+    const realSetTimeout = globalThis.setTimeout;
+    const seatBudgetTimers: Array<{ delay: number; fire: () => void }> = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: any, delay?: any, ...args: any[]) => {
+      if (Number(delay) === 900_000) {
+        seatBudgetTimers.push({ delay: Number(delay), fire: () => fn(...args) });
+        return { unref() {} } as any;
+      }
+      return realSetTimeout(fn, delay, ...args);
+    }) as any);
+    const snapshot = adaptShadowSnapshot(makeRequest(24, { padPerGame: 80, contextPad: 3000 }));
+    const reportPromise = runShadowSwarm(snapshot, {
+      runId: 'shadow-pick-proposer-seat-budget',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+    });
+    await bothOnSecondPage;
+    expect(seatBudgetTimers.map((timer) => timer.delay)).toEqual([900_000, 900_000]);
+    for (const timer of seatBudgetTimers) timer.fire();
+    const report = await reportPromise;
+    for (const seatId of ['a1', 'a2'] as const) {
+      const seat = report.seats.find((s) => s.seat === seatId)!;
+      expect(seat.status).toBe('error');
+      expect(seat.error).toMatch(new RegExp(`seat_timeout \\(${seatId}\\)`));
+      expect(seat.error).toContain('seat budget: 900000ms');
+      expect(report.errors.some((entry) => entry.seat === seatId && /seat_timeout/.test(entry.message))).toBe(true);
+    }
+  }, 15000);
 
   it('reports a real unfit error instead of sending a silent trimmed single page', () => {
     const request = makeRequest(24, { padPerGame: 80, contextPad: 3000 });
