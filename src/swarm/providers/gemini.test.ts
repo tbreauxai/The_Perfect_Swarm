@@ -533,8 +533,8 @@ describe('GeminiAdapter', () => {
         expect(cfg.thinkingConfig?.thinkingLevel).toBe('LOW');
     });
 
-    it('parks a stalled Gemini stream at 20s with a no-retry first-chunk timeout', async () => {
-        expect(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS).toBe(20_000);
+    it('parks a stalled Gemini stream at 120s with a no-retry first-chunk timeout', async () => {
+        expect(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS).toBe(120_000);
         vi.useFakeTimers();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         try {
@@ -544,7 +544,7 @@ describe('GeminiAdapter', () => {
                     generateContentStream: vi.fn(async () => {
                         streamCalls += 1;
                         return (async function* () {
-                            await new Promise((resolve) => setTimeout(resolve, 60_000));
+                            await new Promise((resolve) => setTimeout(resolve, 130_000));
                             yield { text: '{"summary":"late"}', candidates: [{ content: { parts: [{ text: '{"summary":"late"}' }] }, finishReason: 'STOP' }] };
                         })();
                     })
@@ -562,9 +562,9 @@ describe('GeminiAdapter', () => {
             });
             const expectation = expect(resultPromise).rejects.toMatchObject({
                 streamNoRetryTimeout: true,
-                message: expect.stringMatching(/first chunk timed out after 20000ms/i)
+                message: expect.stringMatching(/first chunk timed out after 120000ms/i)
             });
-            await vi.advanceTimersByTimeAsync(20_000);
+            await vi.advanceTimersByTimeAsync(120_000);
             await expectation;
             expect(streamCalls).toBe(1);
         } finally {

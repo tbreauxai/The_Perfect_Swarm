@@ -177,7 +177,7 @@ describe('lesson whole text', () => {
         expect(capturedPrompt).toContain(LONG_LESSON);
     });
 
-    it('trims a long analyst lesson block to fit the 5,600 Groq cap and still runs the analyst', async () => {
+    it('trims a long analyst lesson block to fit the 8,000 Groq cap and still runs the analyst', async () => {
         const longLessons = 'Retrieved 30 relevant historical baselines from memory:\n' +
             Array.from({ length: 30 }, (_, i) => `[Baseline ${i + 1}]: Lesson ${i + 1} ${'detail '.repeat(80)}`).join('\n');
         let capturedPrompt = '';
@@ -208,7 +208,7 @@ describe('lesson whole text', () => {
             disableMemoryRetrieval: true
         });
         await executeAnalyst(analyst, GAME_DATA, 0);
-        expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(5600);
+        expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(8000);
         expect(capturedPrompt).toContain('Lessons:');
         expect(capturedPrompt).toContain('[Baseline 1]:');
         expect(capturedPrompt).not.toContain('[Baseline 30]:');

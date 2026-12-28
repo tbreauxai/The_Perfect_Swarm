@@ -29,7 +29,34 @@ export const openrouterProfile: ProviderProfile<OpenRouterRequestPolicy> = {
     outputProfile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 0 },
   },
   modelOverrides: {
-    'nvidia/nemotron-3.5-lightning:free': { contextSize: 1_000_000 },
+    // Explicit free Nemotron caps; unknown free models keep the smaller default.
+    'nvidia/nemotron-3.5-lightning:free': {
+      contextSize: 1_000_000,
+      maxPromptChars: 28_000,
+      maxInputTokens: 7_000,
+      seatInputTokens: 7_000,
+      criticInputTokens: 7_000,
+      managerPromptChars: 28_000,
+      managerInputTokens: 7_000,
+    },
+    'nvidia/nemotron-3.5-super-vl:free': {
+      contextSize: 1_000_000,
+      maxPromptChars: 28_000,
+      maxInputTokens: 7_000,
+      seatInputTokens: 7_000,
+      criticInputTokens: 7_000,
+      managerPromptChars: 28_000,
+      managerInputTokens: 7_000,
+    },
+    'nvidia/nemotron-3-ultra-550b-a55b:free': {
+      contextSize: 1_000_000,
+      maxPromptChars: 28_000,
+      maxInputTokens: 7_000,
+      seatInputTokens: 7_000,
+      criticInputTokens: 7_000,
+      managerPromptChars: 28_000,
+      managerInputTokens: 7_000,
+    },
   },
   modelOutputProfiles: [
     { match: /super-vl|nemotron-3\.5-super/, outputProfile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 } },
@@ -43,7 +70,7 @@ export const openrouterProfile: ProviderProfile<OpenRouterRequestPolicy> = {
     toolLoopCallDeadlineMs: 30_000,
     reasoningTimeoutMs: 120_000,
   },
-  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  streaming: { firstChunkTimeoutMs: 120_000, chunkIdleTimeoutMs: 15_000 },
   retry: {
     maxAttempts: 2,
     timeoutRetry: false,
@@ -75,7 +102,13 @@ export const openrouterProfile: ProviderProfile<OpenRouterRequestPolicy> = {
       { match: /lightning/, tokensPerSecond: 135 },
     ],
   },
-  rolePatches: {},
+  rolePatches: {
+    // Reasoning seat windows; adapter clips each to the remaining seat window.
+    quantProposer: { requestPolicy: { reasoningTimeoutMs: 360_000 } },
+    marketProposer: { requestPolicy: { reasoningTimeoutMs: 300_000 } },
+    critic: { requestPolicy: { reasoningTimeoutMs: 180_000 } },
+    manager: { requestPolicy: { reasoningTimeoutMs: 180_000 } },
+  },
   roleModelPatches: [
     { role: 'quantProposer', match: /lightning/i, patch: { defaultThinkingLevel: 'high' } },
   ],

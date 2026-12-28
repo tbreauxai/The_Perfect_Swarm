@@ -1,11 +1,11 @@
-2026-12-23
+2026-12-28
 
 # Free LLM Provider Reference for The_Perfect_Swarm
 
 ## How to use this
 - **Gemini:** analyst/manager/critic; keep `quotaId` read and retry or fail over on 429/503.
-- **NVIDIA Build:** analyst/manager/critic fallback; disable thinking and cap 18s/2,048 tokens on Super analyst fallback.
-- **Groq:** cheap parsing or one small critic seat; keep prompt ≤5,600 chars/1,500 input tokens. The adapter defaults unconfigured seats to `reasoning_effort: "medium"` and keeps `include_reasoning: false`; change it only when a seat explicitly configures that.
+- **NVIDIA Build:** analyst/manager/critic fallback; non-proposer Super fallback timeout is sized from the profile thinking reserve and observed rate, bounded by the remaining seat window (about 200–360s).
+- **Groq:** cheap parsing or one small critic seat; keep prompt ≤8,000 chars / about 2,200 input tokens (repo token cap 2,350). The adapter defaults unconfigured seats to `reasoning_effort: "medium"` and keeps `include_reasoning: false`; change it only when a seat explicitly configures that.
 - **OpenRouter:** one critic or manager backup seat; keep within 50 free RPD account-wide and use Super VL for strict schema.
 - **Mistral:** no free seat; do not re-enable without paid API or self-host.
 - **Cohere:** backup/evaluation seat; send the `json_schema` wrapper, not the documented `json_object` schema shape.
@@ -15,11 +15,11 @@
 - **Local Ollama on TBro:** offline backup only if TBro has ≥24 GiB VRAM and `OLLAMA_CONTEXT_LENGTH` fits the prompt.
 - **Cerebras:** no recurring free seat; paid trial/backup only.
 
-As of **2026-12-23**. Scope: free or potentially free providers the swarm uses or could use. Values marked **verified today** were read from official provider docs today. Values marked **uncertain** were not printed by the provider or conflict between sources. No endpoints were load-tested; failures come from our own logs and published docs.
+As of **2026-12-28**. Scope: free or potentially free providers the swarm uses or could use. Values marked **verified today** were read from official provider docs today. Values marked **uncertain** were not printed by the provider or conflict between sources. No endpoints were load-tested; failures come from our own logs and published docs.
 
 **Sizing rule used below:** the 48k-char critic prompt is roughly **12k–16k input tokens** depending on formatting. It does **not** fit any current repo seat cap, which are much smaller. “Whole prompt” below means both the model’s native context and the repo’s current seat-fit cap.
 
-**Repo seat caps at time of reading:** Gemini ~28k chars / 8k input tokens (manager up to ~32k chars); Groq critic 5.6k chars / 1.5k input tokens, manager ~18k chars / 5.8k tokens; NVIDIA ~28k / 8k; Cohere ~28k / 8k; OpenRouter ~22k / 6k; Cloudflare ~22k / 6k.
+**Repo seat caps at time of reading:** Gemini 32k chars / 8k input tokens (manager 32k chars); Groq critic 8k chars / 2,350 input tokens (about 2,200), manager ~18k chars / 5.8k tokens; NVIDIA ~28k / 8k; Cohere ~28k / 8k; OpenRouter free Nemotron 28k / 7k (other/unknown free models ~22k / 6k); Cloudflare ~22k / 6k.
 
 **Call estimate used below:** a 37-game / 222-row full-board run with one provider on all seats is about **30–60 calls** (6 pages per analyst/critic plus 6–10 manager pages plus retries); one seat is about **6–12 calls**. A 64-game board can roughly double this. Morning slate plus one bet-chat run = roughly **60–120 calls** if one provider serves everything, **12–24** if it holds one seat in both runs. Adjust with actual logs.
 
@@ -30,11 +30,11 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 ### Limits and access — verified today unless noted
 | Item | Value |
 |---|---|
-| Free quota | Limits are **per project, per model**, not per API key. Public docs no longer print per-model free RPM/TPM/RPD; active limits are in the AI Studio rate-limit dashboard. Sample third-party measurements on 2026-12-19: 3.5/3.1 Flash-Lite ~15 RPM / 500 RPD; 3.8/3.6 Flash, 4 Hydrogen, 4 Helium ~5 RPM / 20 RPD; Gemma 4 ~30 RPM / 14,400 RPD. **Uncertain / non-official.** Repo counter uses 10 RPM / 250 RPD. |
+| Free quota | Limits are **per project, per model**, not per API key. Public docs no longer print per-model free RPM/TPM/RPD; active limits are in the AI Studio rate-limit dashboard. Sample third-party measurements on 2026-12-19: 3.5/3.1 Flash-Lite ~15 RPM / 500 RPD; 3.8/3.6 Flash, 4 Hydrogen, 4 Helium ~5 RPM / 20 RPD; Gemma 4 ~30 RPM / 14,400 RPD. **Uncertain / non-official.** Repo counter is per model: Flash-Lite 15 RPM / 500 RPD; Flash/4 5 RPM / 20 RPD; unknown models 5 RPM / 20 RPD. |
 | Scope / reset | Per project and per model. RPD resets midnight Pacific (08:00 UTC in winter). A second key in the same project shares the quota. |
 | At the limit | HTTP 429 `RESOURCE_EXHAUSTED`; body includes `quotaId` (`GenerateRequestsPerMinutePerProjectPerModel-FreeTier` or `...PerDay...`) and `retryDelay`. Also HTTP 503 `UNAVAILABLE` under load. Read `quotaId`: minute limit clears in seconds; daily limit clears only at Pacific midnight. |
 | Card needed | No for the free tier. Needs an active project, no billing account. |
-| Concurrency | Docs list **1 concurrent active session** for Free tier; per-project limits shown in AI Studio. |
+| Concurrency | Docs list **1 concurrent active session** for Free tier; repo concurrency is 1. Per-project limits shown in AI Studio. |
 | TPM / max tokens | Per-model free TPM shown in AI Studio; model context up to **1,048,576** tokens; max output **65,536** tokens on current Flash/Hydrogen/Helium. |
 
 ### Capabilities
@@ -67,9 +67,9 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** analyst scoring, manager synthesis, critic fallback. Best all-round free provider when it has quota.
-- **Whole prompt:** repo cap ~28k chars / 8k tokens (manager ~32k chars). Native 1M context can hold 48k chars; **repo cap pages it**.
+- **Whole prompt:** repo cap 32k chars / 8k tokens. Native 1M context can hold 48k chars; **repo cap pages it**. Repo first-chunk stream timeout is 120s (15s chunk-idle).
 - **48k-char critic prompt:** **No under current repo budget; yes natively** if seat budget is raised to ~16k+ input tokens.
-- **Calls/day:** ~250 RPD repo / per-model free limits uncertain. Holds ~2–4 full runs at 250 RPD; Flash-Lite measured class (500 RPD) holds more. Not enough for all seats plus retries on premium models (~20 RPD).
+- **Calls/day:** per-model repo quotas: Flash-Lite 500 RPD; Flash/4 20 RPD. Flash-Lite holds more; premium models hold about one full-run share. Not enough for all seats plus retries on premium models.
 - **Best fallback:** NVIDIA Build (Lightning/Super) or Cloudflare for analyst seats; Groq gpt-oss-120b for tight/small pages. Avoid falling through to another Gemini sibling before a non-Gemini backup.
 
 ---
@@ -79,7 +79,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 ### Limits and access
 | Item | Value |
 |---|---|
-| Free quota | All models free to prototype. **Up to 40 RPM for most models**, no per-token billing. Exact per-account RPM and model access shown in dashboard top-right. No published RPD, TPM, or daily reset. Repo counter uses 40 RPM / 1,000 RPD. **Daily limit uncertain / not official.** |
+| Free quota | All models free to prototype. **Up to 40 RPM for most models**, no per-token billing. Exact per-account RPM and model access shown in dashboard top-right. No published RPD, TPM, or daily reset. Repo counter uses 40 RPM and an internal guard of 1,000 RPD (not a published provider limit). **Daily limit uncertain / not official.** |
 | Scope | Per account/API key; NIM free endpoint. |
 | At the limit | HTTP 429 (exact body not published in the docs pages read). Repo treats 429 as either short rate limit or daily cap based on state. |
 | Card needed | No card for free prototype key; NVIDIA Developer account required. Phone verification reported by third parties, **uncertain**. |
@@ -91,19 +91,19 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 - **Tools / streaming / vision:** Tools supported; Super VL accepts text, image, video; Lightning is text-only. Streaming per OpenAI-compatible endpoint.
 - **Reasoning:** Supported; hidden reasoning counts toward max tokens. Disable with `chat_template_kwargs: { enable_thinking: false }`; Super also accepts `reasoning_effort: "none"`.
 - **Seed / temperature:** Supported; model cards recommend temperature 1.0 / top_p 0.95 for Lightning. Seed supported on Super/Ultra per OpenRouter metadata and repo usage; **verify per endpoint**.
-- **Response norms:** Lightning can answer sub-second–seconds; Super/Ultra reasoning can take 30–90s. Repo timeouts: Ultra 75s (60–90s behavior), Super fallback single-attempt 18s / 2,048 tokens, Lightning ~15s.
+- **Response norms:** Lightning can answer sub-second–seconds; Super/Ultra reasoning can take 30–90s. Repo timeouts: Ultra 75s (60–90s behavior); non-proposer Super fallback is single-attempt with timeout from the thinking reserve and observed rate, bounded by the remaining seat window (about 200–360s); first-chunk stream timeout 120s.
 
 ### Models ranked best → worst for our jobs
 | Rank / use | Model ID | Context | Max output | Params | Paid price | Verification |
 |---|---|---|---|---|---|---|
 | Critic / manager | `nvidia/nemotron-3-ultra-550b-a55b` | 1M | Not printed on NVIDIA page; OpenRouter variant 65,536 | ~550B total / ~55B active | Free on NVIDIA Build; OpenRouter paid endpoint ~$0.30 / $1.20 | Params/active and output partly uncertain |
-| Critic / manager / vision | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Up to 1M (NIM default 256K–262K) | 131,072 | 120B total / 12B active | Free on NVIDIA Build; OpenRouter paid ~$0.15 / $0.47 | Verified model page + research page |
-| Analyst / cheap parse | `nvidia/nemotron-3.5-lightning-30b-a3b` | Up to 1M (native 262K per NIM docs) | 65,536 on OpenRouter endpoint | 30B total / 3B active | Free; OpenRouter paid endpoints ~$0.02–0.03 / $0.096–0.15 | Verified |
+| Critic / manager / vision | `nvidia/nemotron-3.5-super-vl-120b-a12b` | 1,048,576 | 131,072 (repo cap 24,576) | 120B total / 12B active | Free on NVIDIA Build; OpenRouter paid ~$0.15 / $0.47 | Verified model page + research page |
+| Analyst / cheap parse | `nvidia/nemotron-3.5-lightning-30b-a3b` | 262,144 | 32,768 | 30B total / 3B active | Free; OpenRouter paid endpoints ~$0.02–0.03 / $0.096–0.15 | Verified |
 
 ### Known issues and fixes
 | Error / symptom | Why | Exact fix |
 |---|---|---|
-| `seat_timeout` at 18,004 ms/36,004 ms; Quant 12s Gemini timeouts followed by NVIDIA fallback | Super fallback with thinking on is slow; tight seat deadlines | For non-manager/non-critic Super fallback: disable thinking, cap max tokens at 2,048, cap timeout at 18s, single attempt. Repo L42. |
+| `seat_timeout` on non-proposer Super fallback | Super fallback timeouts were fixed too low for its thinking reserve | Non-manager/non-critic Super fallback now sizes its timeout from the profile thinking reserve and observed thinking rate, bounded by the remaining seat window (about 200–360s), single attempt. Repo L42. |
 | `[EMPTY_COMPLETION] nvidia/nemotron-3.5-super-vl-120b-a12b finish_reason=length completion_tokens=4096 reasoning_tokens=4096` | All 4,096 completion tokens spent on hidden reasoning; zero visible content | Retry once with `chat_template_kwargs.enable_thinking=false`; lower `reasoning_effort` or set `none`; raise max tokens only if time permits. Repo L42. |
 | Long Super/Ultra thinking consumes seat deadline | Reasoning is hidden but billed against `max_completion_tokens` | Give manager/critic thinking seats 60–90s only; keep analyst fallback on Lightning or Super with thinking off. |
 | 404/model unavailable on a free key | Key issued but model not enabled or endpoint retired | Use exact ID from current build.nvidia.com page; check model availability and personal dashboard. |
@@ -111,8 +111,8 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** analyst scoring, critic, manager fallback; Ultra/Super for harder reasoning, Lightning for cheap pages.
-- **Whole prompt:** repo cap ~28k chars / 8k tokens; native 1M context. **48k-char critic prompt:** no under repo cap, **yes natively**.
-- **Calls/day:** repo assumes 1,000 RPD (official RPD unprinted). 40 RPM is enough for paged runs; holds many seat-runs unless account dashboard says lower. Best free provider for mass paging after Gemini.
+- **Whole prompt:** repo cap ~28k chars / 8k tokens; native 1M context (Super-VL 1,048,576; Lightning 262,144). **48k-char critic prompt:** no under repo cap, **yes natively**.
+- **Calls/day:** repo uses an internal guard of 1,000 RPD, not a published provider limit (official RPD unprinted). 40 RPM is enough for paged runs; holds many seat-runs unless account dashboard says lower. Best free provider for mass paging after Gemini.
 - **Best fallback:** Gemini for other long-context calls; Cloudflare for another large-context paged path; Groq for small cheap pages. Repo L43 adds NVIDIA Super as analyst safety fallback.
 
 ---
@@ -123,15 +123,15 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 | Item | Value |
 |---|---|
 | Free quota | **10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD per model** on the Free plan for `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, and `qwen/qwen3.8-27b`. Each model has its own bucket. |
-| Scope | Per organization, per model. Repo `src/swarm/providers/profiles/` still lists 30 RPM / 1,000 RPD and model override 100 RPD for gpt-oss; **the 30/1,000 value is stale versus today’s docs**. |
+| Scope | Per organization, per model. Repo `src/swarm/providers/profiles/` scopes the published 10 RPM / 100 RPD / 8,000 TPM / 200,000 TPD tier per model (`gpt-oss-120b`, `gpt-oss-20b`, `qwen3.8-27b`, unknown fallback); `llama-3.3-70b-versatile` keeps its 12,000 TPM override. The limiter enforces a 7,000 TPM tested safety floor (`effectiveTpm`). |
 | At the limit | HTTP 429 with `retry-after`; RPM/TPM/RPD/TPD can each trigger. Repo logs show 429/TPM waits and RPD 100/100. Daily reset timing is **not published**; third-party observation says gradual refill (~1 request per 14m24s), so do not hard-code UTC midnight without confirming. |
 | Card needed | No. |
-| Concurrency | Not published. 10 RPM effectively limits in-flight calls; repo budget is 7,000 TPM, below the 8,000 doc ceiling. |
+| Concurrency | Not published. Repo concurrency is 1; repo enforced floor is 7,000 TPM (`effectiveTpm`), below the published 8,000 TPM ceiling. |
 | Max tokens | 131,072 context; 65,536 max output for gpt-oss-120b/20b; 16,384 for qwen3.8-27b. |
 
 ### Capabilities
 - **JSON / strict schema:** Strict structured outputs supported on gpt-oss-120b/20b and qwen3.8-27b, **but streaming and tool use are not supported together with Structured Outputs**. `gpt-oss` uses a separate `reasoning` field; `include_reasoning: false` hides it; `reasoning_format: "raw"` is forbidden with JSON/tool use.
-- **Reasoning:** gpt-oss uses `reasoning_effort` low/medium/high, default medium. Reasoning tokens count inside `max_completion_tokens`; default 1,024 is too low for long JSON. Repo cap for gpt-oss-120b is 1,500.
+- **Reasoning:** gpt-oss uses `reasoning_effort` low/medium/high, default medium. Reasoning tokens count inside `max_completion_tokens`; default 1,024 is too low for long JSON. Repo output cap is 4,608.
 - **Tools:** Supported, but not in the same strict structured-output request.
 - **Vision:** qwen3.8-27b lists vision (preview); gpt-oss text-only.
 - **Seed / temperature:** Supported on gpt-oss; qwen preview may differ. Verify per model.
@@ -147,15 +147,15 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 ### Known issues and fixes
 | Error / symptom | Why | Exact fix |
 |---|---|---|
-| `gpt-oss-120b` JSON parse failure, truncated/empty JSON, `[PARSE_FAILED:max_tokens]` | Reasoning tokens consume `max_completion_tokens`; default/medium reasoning can spend the whole budget before any JSON; 1,500 cap is tight | Keep the medium-thinking default unless a seat explicitly configures another `reasoning_effort`; set `include_reasoning: false`; keep output schema small; ensure `max_completion_tokens` includes reasoning plus visible JSON (repo cap 1,500); use strict JSON schema; do not request streaming or tools with strict schema; reject empty/quoted JSON and fail over. |
-| `prompt_exceeds_provider_limit` on critic | Repo critic cap is 5,600 chars / 1,500 input tokens due 8k TPM; full critic prompt is far larger | Page/compact critic prompt; swap to `COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION`; split 37-game board into 6 pages; do not send full 48k-char critic prompt. |
-| 429 `rate_limit_reached_error` / TPM waits | 8,000 TPM per model, 100 RPD; long prompts eat TPM | Honor `retry-after`; cap Groq budget at 7,000 TPM; skip Groq promptly when TPM budget is 0 (repo L43 `skipped_tpm_wait`); fail over to NVIDIA/Cloudflare/Gemini. |
-| RPD 100/100 in logs | Repo old counter allowed 1,000; official free RPD is 100 | Change Groq cap to 10 RPM / 100 RPD per model; track per-model buckets so 120b/20b/qwen do not share one RPD count. |
+| `gpt-oss-120b` JSON parse failure, truncated/empty JSON, `[PARSE_FAILED:max_tokens]` | Reasoning tokens consume `max_completion_tokens`; default/medium reasoning can spend the whole budget before any JSON | Keep the medium-thinking default unless a seat explicitly configures another `reasoning_effort`; set `include_reasoning: false`; keep output schema small; ensure `max_completion_tokens` includes reasoning plus visible JSON (repo cap 4,608); use strict JSON schema; do not request streaming or tools with strict schema; reject empty/quoted JSON and fail over. |
+| `prompt_exceeds_provider_limit` on critic | Repo critic cap is 8,000 chars / 2,350 input tokens (about 2,200); full critic prompt is far larger | Page/compact critic prompt; swap to `COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION`; split 37-game board into 6 pages; do not send full 48k-char critic prompt. |
+| 429 `rate_limit_reached_error` / TPM waits | 8,000 TPM per model, 100 RPD; long prompts eat TPM | Honor `retry-after`; enforce the 7,000 TPM tested floor (`effectiveTpm`); skip Groq promptly when TPM budget is 0 (repo L43 `skipped_tpm_wait`); fail over to NVIDIA/Cloudflare/Gemini. |
+| RPD 100/100 in logs | Repo now scopes 10 RPM / 100 RPD / 8,000 TPM / 200,000 TPD per model | Keep per-model buckets so 120b/20b/qwen do not share one RPD count; `llama-3.3-70b-versatile` keeps its 12,000 TPM override. |
 | Long critic prompt still skips even after compaction | Prompt+system exceeded input token cap | Use per-target fit check; compact system and prompt together; fall back to another provider rather than retrying the same oversized request. |
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** cheap parsing, analyst scoring, one critic fallback, small-prompt manager only. Not the manager for full boards.
-- **Whole prompt:** critic 5,600 chars / 1,500 tokens; manager ~18k chars / 5,800 tokens. Native 131k.
+- **Whole prompt:** critic 8,000 chars / 2,350 tokens (about 2,200); manager ~18k chars / 5,800 tokens. Native 131k. First-chunk stream timeout 20s (15s chunk-idle).
 - **48k-char critic prompt:** **No**; must page/compact to ~3–5% of that size.
 - **Calls/day:** 100 calls/model/day, so up to 300/day across the three chat models, but 8k TPM prevents heavy concurrent use. One full run of 30–60 calls consumes most of one model’s daily calls; hold **one seat per model**, not the whole swarm. Morning + bet-chat can exhaust one bucket.
 - **Best fallback:** NVIDIA Lightning/Super or Cloudflare gpt-oss for capacity; Gemini Flash-Lite for something Groq cannot fit. Groq is the fast fallback for tight prompts.
@@ -171,14 +171,14 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 | Scope | Per account, shared across all free models. Paid/free? Free variant needs no card. |
 | At the limit | HTTP 429 JSON: `{"error":{"code":429,"message":"Rate limit exceeded","metadata":{"error_type":"rate_limit_exceeded"}}}`. Free daily errors appear as `free-models-per-day`; response includes `X-RateLimit-*` headers. Daily free reset is 00:00 UTC. Negative balance returns 402 and blocks even free models. |
 | Card needed | No for `:free` models. Card needed only to buy credits / raise free cap to 1,000 RPD. |
-| Concurrency | Not published. Repo cap 20 RPM / 50 RPD (account-level). No published TPM. |
+| Concurrency | Not published. Repo cap 20 RPM / 50 RPD (account-level). No published TPM. First-chunk stream timeout 120s (15s chunk-idle). |
 
 ### Capabilities
 - **JSON / strict schema:** Supported per model via `response_format` / `structured_outputs`. Check each free endpoint’s `supported_parameters`; **Nemotron 3.5 Lightning free endpoint does not list `response_format`/`structured_outputs`**, while Super VL does.
 - **Tools / streaming / vision:** Tools on all main Nemotron free models; Super VL accepts text/image/video; Lightning text-only; streaming supported.
 - **Reasoning:** `reasoning` / `include_reasoning` parameters; reasoning tokens count toward `max_tokens`; can disable or exclude reasoning. Some models enable reasoning by default.
 - **Seed / temperature:** Supported on main Nemotron free endpoints (`seed`, `temperature`, `top_p` listed for Lightning; Super lists temperature/seed/top_p).
-- **Response norms:** Variable by upstream; OpenRouter free routes can return 429/503 quickly or take long (repo saw 67.8s malformed Cloudflare-style JSON only on Cloudflare, not OpenRouter). Repo uses 30s timeout.
+- **Response norms:** Variable by upstream; OpenRouter free routes can return 429/503 quickly or take long (repo saw 67.8s malformed Cloudflare-style JSON only on Cloudflare, not OpenRouter). Repo reasoning timeouts: a1 360s, a2 300s, critic/manager 180s, clipped to the remaining seat window; first-chunk stream timeout 120s (15s chunk-idle).
 
 ### Models ranked best → worst for our jobs
 | Rank / use | Model ID | Free context | Max output | Params | Paid price in/out per 1M | Verification |
@@ -200,7 +200,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** critic/manager backup or single-seat primary; Super VL best for critic reasoning with strict schema; Lightning good for cheap one-seat work.
-- **Whole prompt:** repo cap ~22k chars / 6k tokens; native 1M for main free Nemotron models.
+- **Whole prompt:** free Nemotron models 28k chars / 7k tokens with explicit 1M context entries; other/unknown free models keep ~22k chars / 6k tokens. Native 1M for main free Nemotron models.
 - **48k-char critic prompt:** **No under repo cap; yes natively** on 1M free models.
 - **Calls/day:** 50 calls/day account-wide free. One full paged run is 30–60 calls, so **less than one full run**; typically holds **one seat** or acts as failover. With ≥$10 lifetime credits (1,000 RPD), holds 8–15 full runs.
 - **Best fallback:** Gemini Flash-Lite/Pro, NVIDIA direct, Cohere after schema fix; for critic backup, Gemini then Groq/Cohere/Cloudflare/NVIDIA (repo order).
@@ -259,7 +259,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 |---|---|
 | Free quota | Trial key: **20 chat requests/min per model**, **1,000 API calls/month total** across trial endpoints. No published trial TPM/RPD. |
 | Scope | Trial key per account; monthly limit is account/trial total. Production key billed pay-as-you-go; some newer models (Command A Reasoning, A+ etc.) still have trial-like monthly limits even on production per docs note — contact sales for production use. |
-| At the limit | HTTP 429 body e.g. `You are using a Trial key, which is limited to 1000 API calls / month...` or per-minute `...limited to 20 API calls / minute...`. Headers: `x-trial-endpoint-call-limit`, `x-trial-endpoint-call-remaining`, `x-endpoint-monthly-call-limit`. Per-minute clears within a minute; monthly clears at month boundary (exact reset timestamp **not documented**). |
+| At the limit | Repo enforces the 1,000 calls/month trial quota (`requestsPerMonth`), not per day. HTTP 429 body e.g. `You are using a Trial key, which is limited to 1000 API calls / month...` or per-minute `...limited to 20 API calls / minute...`. Headers: `x-trial-endpoint-call-limit`, `x-trial-endpoint-call-remaining`, `x-endpoint-monthly-call-limit`. Per-minute clears within a minute; monthly clears at month boundary (exact reset timestamp **not documented**). |
 | Card needed | No card for trial key. Trial keys are **not permitted for production/commercial use**. |
 | Concurrency | Not published. Repo spaces Cohere calls 3,000 ms. |
 | Max tokens | `command-a-03-2025`: 256K context / 8K output. `command-a-plus-05-2026`: 128K context / 64K output. |
@@ -291,7 +291,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** manager/analyst/critic backup only; repo keeps it as morning manager only when key exists, and marks route `unreliable`.
-- **Whole prompt:** repo cap ~28k chars / 8k tokens; 256K native.
+- **Whole prompt:** repo cap ~28k chars / 8k tokens; Command A+ 128K context; 256K native for Command A. First-chunk stream timeout 30s (15s chunk-idle).
 - **48k-char critic prompt:** no under repo cap; **yes natively** on 256K models.
 - **Calls/day:** 1,000 calls/month ≈ **33/day**. A 37-game paged run using Cohere for many seats (30–60 calls) burns 3–6% of the month in one run; **one or two seats/day** is realistic. Not a daily backbone.
 - **Best fallback:** Gemini or NVIDIA for manager/critic; Cloudflare/Groq for small analyst pages.
@@ -308,7 +308,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 | RPM | **300 requests/min** default text generation on free-access models; paid-only models have separate 20/50 RPM limits. |
 | At the limit | HTTP 429 code **3036**: “You have used up your daily free allocation of 10,000 neurons. Please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage.” Also HTTP 429 code **3040** “Capacity temporarily exceeded, please try again.” Timeout code 3007 HTTP 408. |
 | Card needed | No card for Workers Free; account ID + API token required. |
-| TPM / concurrency | Not published. Requests normally queue for capacity; `rejectIfBusy` fails fast. Repo timeout 30s. |
+| TPM / concurrency | Not published. Requests normally queue for capacity; `rejectIfBusy` fails fast. Repo timeout 30s; first-chunk stream timeout 30s (15s chunk-idle). |
 
 ### Capabilities
 - **JSON / schema:** JSON mode on models; gpt-oss/qwen support structured outputs/tools. Repo sends JSON mode and strict parsing.
@@ -339,7 +339,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 ### Fit for The_Perfect_Swarm
 - **Seats:** analyst, critic, manager failover; good large-context paged work on gpt-oss/Qwen.
-- **Whole prompt:** repo cap ~22k chars / 6k tokens. Native: gpt-oss 128K, qwen 262K, llama 24K.
+- **Whole prompt:** repo cap ~22k chars / 6k tokens; per-model context entries: qwen 262,144, gpt-oss-120b/20b 128,000, llama-3.3-70b 24,000 (normalized IDs strip `@cf/`). Native: gpt-oss 128K, qwen 262K, llama 24K.
 - **48k-char critic prompt:** no under repo cap; **yes natively** on gpt-oss/qwen and technically llama 24K (12–16k tokens leaves little output room). Repo pages at 6k tokens.
 - **Calls/day:** governed by Neurons, not calls. Roughly **5–6 gpt-oss-120b seat-runs/day** or **2–4 llama-70B seat-runs**; a full mixed run can consume the daily 10,000 Neurons. Not enough for all seats plus retries.
 - **Best fallback:** NVIDIA Build or Gemini for long-context, Groq for small/fast calls.
@@ -482,7 +482,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 1. **Google Gemini API** — best all-round free backbone for analyst/manager/critic, but only with `quotaId` handling, timeout retry, and non-Gemini failover. Free per-model RPD is the main risk.
 2. **NVIDIA Build** — strongest free capacity (40 RPM, no published RPD, 1M context), good manager/critic/analyst with Super/Ultra/Lightning. Requires thinking-off/timeout settings for Super fallback and empty-reasoning handling.
 3. **Cloudflare Workers AI** — good paged analyst/critic/manager failover with daily 10,000 Neurons; track Neurons, not calls, and guard malformed JSON. Fine for one or a few seats, not all seats.
-4. **Groq** — reliable and fast within tiny per-model limits (10 RPM / 100 RPD / 8k TPM); good for cheap parsing and one small-prompt seat. Fix the stale 30 RPM/1,000 RPD repo cap, keep prompts ≤5.6k chars/1.5k tokens for critic, and control reasoning tokens.
+4. **Groq** — reliable and fast within tiny per-model limits (10 RPM / 100 RPD / 8k TPM / 200k TPD); good for cheap parsing and one small-prompt seat. Repo profile scopes quotas per model with a 7,000 TPM tested floor; keep prompts ≤8k chars / about 2.2k tokens for critic, and control reasoning tokens.
 
 ## Good for backup
 5. **OpenRouter** — excellent free model list (Nemotron 3.5 Super VL/Ultra/Lightning) but 50 RPD account-wide free means it cannot be a daily backbone; best single-seat backup or paid-$10 limit raise. Super VL is the best free-model pick for strict-schema critic work.
@@ -527,7 +527,7 @@ Context7 was not used for quota facts because the questions are provider/service
 - **Gemini per-model free RPM/TPM/RPD** are no longer printed in public docs; they appear only in AI Studio per project. Third-party measurements are indicative only.
 - **Gemini proxy first-call failure** was not reproduced from repo logs today; external docs/community reports show proxy/streaming failure patterns. Repo timeout retry and failover cover the observed Gemini timeout/503 behavior.
 - **NVIDIA** exact per-account RPD/TPM/concurrency/reset and exact 429 body; phone-verification requirement is reported by third parties, not confirmed on official pages read. Ultra max output on the direct NVIDIA API is not clearly printed.
-- **Groq** daily reset timing and exact 429 body; observed gradual refill is third-party. Current free caps conflict with repo’s stale 30 RPM/1,000 RPD counters.
+- **Groq** daily reset timing and exact 429 body; observed gradual refill is third-party. Repo now tracks the per-model 10 RPM / 100 RPD / 8,000 TPM / 200,000 TPD counters.
 - **OpenRouter** concurrency/TPM limits; free-model list changes frequently; Lightning free endpoint does not list `response_format` while other free models do.
 - **Cohere** exact monthly reset timestamp, concurrency, trial RPD, and current Command A+ official price; compatibility API `response_format` docs conflict with live repo 422 behavior.
 - **Cloudflare** TPM/concurrency and exact Neuron consumption per request (varies by model/input/output); repo’s RPD=10,000 is a unit mismatch.

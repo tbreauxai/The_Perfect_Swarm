@@ -246,7 +246,7 @@ function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredentia
   const out: ProviderCredential[] = [];
   const isSingleSlotProvider = (cred: ProviderCredential): boolean => {
     const cfg = getModelCapabilities(cred.provider, cred.modelName);
-    return cfg.managed && cfg.concurrency <= 1 && cfg.tokensPerMinute !== undefined;
+    return cfg.managed && cfg.concurrency <= 1 && (cfg.effectiveTpm ?? cfg.tokensPerMinute) !== undefined;
   };
   let prevProvider: string | null = null;
   let prevCred: ProviderCredential | null = null;

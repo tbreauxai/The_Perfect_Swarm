@@ -14,6 +14,7 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
     jsonSchema: true,
     supportsStrictJsonSchema: true,
     requestsPerMinute: 40,
+    // Internal guard, not a published NVIDIA provider limit.
     requestsPerDay: 1_000,
     concurrency: 2,
     minSpacingMs: 0,
@@ -29,14 +30,14 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
     outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
   },
   modelOverrides: {
-    // Kept as the original provider-prefixed key. Model normalization strips
-    // the `nvidia/` prefix, so this override stays inert exactly as before.
-    'nvidia/nemotron-3.5-super-vl-120b-a12b': { contextSize: 1_000_000 },
+    // Model normalization strips the `nvidia/` prefix, so keys are normalized IDs.
+    'nemotron-3.5-super-vl-120b-a12b': { contextSize: 1_048_576 },
+    'nemotron-3.5-lightning-30b-a3b': { contextSize: 262_144 },
   },
   modelOutputProfiles: [
     { match: /super-vl|nemotron-3\.5-super/, outputProfile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 } },
     { match: /ultra|550b/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 } },
-    { match: /lightning/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 } },
+    { match: /lightning/, outputProfile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 } },
     { match: /nemotron|deepseek-r1|qwq/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 } },
   ],
   requestPolicy: {
@@ -48,13 +49,12 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
     ultraMinTimeoutMs: 60_000,
     ultraMaxTimeoutMs: 90_000,
     criticMaxTimeoutMs: 150_000,
-    superFallbackTimeoutMs: 45_000,
     defaultNonSlowTimeoutMs: 25_000,
     cleanupReserveMs: 2_000,
     seatOverheadMs: 18_000,
     quantLightningFallbackTimeoutMs: 360_000,
   },
-  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  streaming: { firstChunkTimeoutMs: 120_000, chunkIdleTimeoutMs: 15_000 },
   retry: {
     maxAttempts: 2,
     timeoutRetry: true,
@@ -90,8 +90,20 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
   rolePatches: {},
   roleModelPatches: [
     // a1's lightning fallback keeps one attempt with the full reasoning window.
-    { role: 'quantProposer', match: /lightning/i, patch: { retry: { timeoutRetry: false }, defaultThinkingLevel: 'high' } },
-    // Other Super analyst fallbacks keep the single attempt (45s budget).
+    // The a1 seat cap is the 32,768 Lightning real maximum.
+    {
+      role: 'quantProposer',
+      match: /lightning/i,
+      patch: {
+        retry: { timeoutRetry: false },
+        defaultThinkingLevel: 'high',
+        seatOutput: {
+          seatCapTokens: 32_768,
+          timeDerivedWireCaps: [{ match: /lightning/, tokens: 32_768 }],
+        },
+      },
+    },
+    // Other Super analyst fallbacks keep the single attempt.
     {
       role: ['default', 'proposer'],
       match: /super-vl|nemotron-3\.5-super/i,

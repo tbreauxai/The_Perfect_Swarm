@@ -3096,7 +3096,7 @@ export function resolveManagerTargetBoardLimits(providerRaw: string, modelName?:
     provider,
     maxPromptChars: caps.managerPromptChars,
     ...(caps.managerInputTokens !== undefined ? { maxInputTokens: caps.managerInputTokens } : {}),
-    ...(caps.tokensPerMinute !== undefined ? { tokensPerMinute: caps.tokensPerMinute } : {}),
+    ...((caps.effectiveTpm ?? caps.tokensPerMinute) !== undefined ? { tokensPerMinute: caps.effectiveTpm ?? caps.tokensPerMinute } : {}),
   };
 }
 

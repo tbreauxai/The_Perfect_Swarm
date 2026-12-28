@@ -12,6 +12,8 @@ export interface ProviderLimitConfig {
   requestsPerMinute?: number;
   /** Pre-call request cap per provider day (provider-specific reset boundary). */
   requestsPerDay?: number;
+  /** Pre-call request cap per provider month (monthly quotas only). */
+  requestsPerMonth?: number;
   /** Max input tokens a single seat call should send. The seat trims data to fit. */
   maxInputTokens?: number;
   /** Max milliseconds to wait for sliding token budget before skipping. Default: 65,000ms (strict backpressure). */
@@ -25,8 +27,11 @@ import {
   getModelTokensPerMinute,
   getModelCapabilities,
   getProviderDailyResetName,
+  getProviderProfile,
   nextProviderDailyReset,
+  nextProviderMonthlyReset,
   providerDayStart,
+  providerMonthStart,
 } from "./profiles/registry.ts";
 import { DEFAULT_PROVIDER_CALL_TIMEOUT_MS } from "../seatRuntime.ts";
 
@@ -564,6 +569,7 @@ export interface ProviderUsageReportEntry {
   limits: {
     requestsPerMinute?: number;
     requestsPerDay?: number;
+    requestsPerMonth?: number;
     tokensPerMinute?: number;
     maxInputTokens?: number;
   };
@@ -586,8 +592,10 @@ interface ProviderReportStats {
 interface QuotaLimitSet {
   providerRpm?: number;
   providerRpd?: number;
+  providerRpMonth?: number;
   modelRpm?: number;
   modelRpd?: number;
+  modelRpMonth?: number;
 }
 
 export interface LimiterRunRequest {
@@ -670,16 +678,23 @@ export class ProviderLimiter {
     if (!cfg) return null;
     let modelRpm = cfg.requestsPerMinute;
     let modelRpd = cfg.requestsPerDay;
+    let modelRpMonth = cfg.requestsPerMonth;
     if (!this.hasCustomLimits && model && model.trim()) {
       const caps = getModelCapabilities(provider, model.trim());
       if (typeof caps.requestsPerMinute === "number") modelRpm = caps.requestsPerMinute;
       if (typeof caps.requestsPerDay === "number") modelRpd = caps.requestsPerDay;
+      if (typeof caps.requestsPerMonth === "number") modelRpMonth = caps.requestsPerMonth;
     }
+    const quotaScope = !this.hasCustomLimits
+      ? getProviderProfile(provider).capabilities.quotaScope ?? "provider"
+      : "provider";
     return {
-      providerRpm: cfg.requestsPerMinute,
-      providerRpd: cfg.requestsPerDay,
+      providerRpm: quotaScope === "model" ? undefined : cfg.requestsPerMinute,
+      providerRpd: quotaScope === "model" ? undefined : cfg.requestsPerDay,
+      providerRpMonth: quotaScope === "model" ? undefined : cfg.requestsPerMonth,
       modelRpm,
       modelRpd,
+      modelRpMonth,
     };
   }
 
@@ -689,9 +704,10 @@ export class ProviderLimiter {
   }
 
   private pruneQuotaLog(key: string, provider: string, t: number): number[] {
-    const dayStart = providerDayStart(provider, t);
+    // Keep the whole quota month so daily and monthly counters can share one log.
+    const monthStart = providerMonthStart(provider, t);
     const existing = this.quotaLogs.get(key) || [];
-    const fresh = existing.filter((at) => at >= dayStart);
+    const fresh = existing.filter((at) => at >= monthStart);
     this.quotaLogs.set(key, fresh);
     return fresh;
   }
@@ -730,14 +746,26 @@ export class ProviderLimiter {
     if (!limits) return null;
     const providerLog = this.pruneQuotaLog(provider, provider, t);
     const resetName = getProviderDailyResetName(provider);
+    const dayStart = providerDayStart(provider, t);
+    const monthStart = providerMonthStart(provider, t);
     const resetAt = new Date(nextProviderDailyReset(provider, t)).toISOString();
-    const today = providerLog.length;
+    const monthResetName = `${provider}_${getProviderDailyResetName(provider).slice(provider.length + 1).replace(/daily|midnight/gi, '').replace(/_+$/g, '') || 'utc'}_month`.replace(/__/g, '_');
+    const monthResetAt = new Date(nextProviderMonthlyReset(provider, t)).toISOString();
+    const today = providerLog.filter((at) => at >= dayStart).length;
+    const thisMonth = providerLog.filter((at) => at >= monthStart).length;
     const minute = providerLog.filter((at) => t - at < TOKEN_WINDOW_MS).length;
     if (limits.providerRpd !== undefined && today >= limits.providerRpd) {
       return {
         kind: DAILY_CAP_REASON,
         scope: "provider",
         reason: `${DAILY_CAP_REASON}: ${provider} provider requests/day cap reached (${today}/${limits.providerRpd}, reset ${resetName} at ${resetAt})`,
+      };
+    }
+    if (limits.providerRpMonth !== undefined && thisMonth >= limits.providerRpMonth) {
+      return {
+        kind: DAILY_CAP_REASON,
+        scope: "provider",
+        reason: `${DAILY_CAP_REASON}: ${provider} provider requests/month cap reached (${thisMonth}/${limits.providerRpMonth}, reset ${monthResetName} at ${monthResetAt})`,
       };
     }
     if (limits.providerRpm !== undefined && minute >= limits.providerRpm) {
@@ -750,13 +778,21 @@ export class ProviderLimiter {
     const m = String(model || "").trim();
     if (!m) return null;
     const modelLog = this.pruneQuotaLog(this.quotaKey(provider, m), provider, t);
-    const modelToday = modelLog.length;
+    const modelToday = modelLog.filter((at) => at >= dayStart).length;
+    const modelThisMonth = modelLog.filter((at) => at >= monthStart).length;
     const modelMinute = modelLog.filter((at) => t - at < TOKEN_WINDOW_MS).length;
     if (limits.modelRpd !== undefined && modelToday >= limits.modelRpd) {
       return {
         kind: DAILY_CAP_REASON,
         scope: "model",
         reason: `${DAILY_CAP_REASON}: ${provider}/${m} model requests/day cap reached (${modelToday}/${limits.modelRpd}, reset ${resetName} at ${resetAt})`,
+      };
+    }
+    if (limits.modelRpMonth !== undefined && modelThisMonth >= limits.modelRpMonth) {
+      return {
+        kind: DAILY_CAP_REASON,
+        scope: "model",
+        reason: `${DAILY_CAP_REASON}: ${provider}/${m} model requests/month cap reached (${modelThisMonth}/${limits.modelRpMonth}, reset ${monthResetName} at ${monthResetAt})`,
       };
     }
     if (limits.modelRpm !== undefined && modelMinute >= limits.modelRpm) {
@@ -1254,6 +1290,7 @@ export class ProviderLimiter {
         limits: {
           ...(cfg?.requestsPerMinute !== undefined ? { requestsPerMinute: cfg.requestsPerMinute } : {}),
           ...(cfg?.requestsPerDay !== undefined ? { requestsPerDay: cfg.requestsPerDay } : {}),
+          ...(cfg?.requestsPerMonth !== undefined ? { requestsPerMonth: cfg.requestsPerMonth } : {}),
           ...(cfg?.tokensPerMinute !== undefined ? { tokensPerMinute: cfg.tokensPerMinute } : {}),
           ...(cfg?.maxInputTokens !== undefined ? { maxInputTokens: cfg.maxInputTokens } : {}),
         },

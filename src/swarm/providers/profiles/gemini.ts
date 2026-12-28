@@ -6,7 +6,7 @@ export const geminiProfile: ProviderProfile<GeminiRequestPolicy> = {
     contextSize: 1_048_576,
     maxInputTokens: 8_000,
     seatInputTokens: 8_000,
-    maxPromptChars: 28_000,
+    maxPromptChars: 32_000,
     maxToolResultChars: 16_000,
     maxToolCalls: 20,
     tools: true,
@@ -14,9 +14,9 @@ export const geminiProfile: ProviderProfile<GeminiRequestPolicy> = {
     // The Gemini adapter strips strict JSON schema and uses JSON mime mode.
     jsonSchema: false,
     supportsStrictJsonSchema: false,
-    requestsPerMinute: 10,
-    requestsPerDay: 250,
-    concurrency: 2,
+    concurrency: 1,
+    // Free-tier quotas are per model; do not also cap them provider-wide.
+    quotaScope: 'model',
     minSpacingMs: 0,
     managed: true,
     managerContextTokens: 32_000,
@@ -26,13 +26,18 @@ export const geminiProfile: ProviderProfile<GeminiRequestPolicy> = {
     seatTimeoutPerPageMs: 6_000,
   },
   unknownModel: {
-    capabilities: {},
+    // Unknown Gemini models get the conservative Flash / 4 quota.
+    capabilities: { requestsPerMinute: 5, requestsPerDay: 20 },
     outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
   },
   modelOverrides: {
-    'gemini-3.5-flash-lite': { contextSize: 1_048_576 },
-    'gemini-3.8-flash': { contextSize: 1_048_576 },
-    'gemini-3.1-flash-lite': { contextSize: 1_048_576 },
+    // Free-tier quotas are per project, per model.
+    'gemini-3.5-flash-lite': { contextSize: 1_048_576, requestsPerMinute: 15, requestsPerDay: 500 },
+    'gemini-3.1-flash-lite': { contextSize: 1_048_576, requestsPerMinute: 15, requestsPerDay: 500 },
+    'gemini-3.8-flash': { contextSize: 1_048_576, requestsPerMinute: 5, requestsPerDay: 20 },
+    'gemini-3.6-flash': { contextSize: 1_048_576, requestsPerMinute: 5, requestsPerDay: 20 },
+    'gemini-4-hydrogen': { contextSize: 1_048_576, requestsPerMinute: 5, requestsPerDay: 20 },
+    'gemini-4-helium': { contextSize: 1_048_576, requestsPerMinute: 5, requestsPerDay: 20 },
   },
   modelOutputProfiles: [
     // Gemini 4 always thinks; hidden thinking counts against output tokens.
@@ -49,7 +54,7 @@ export const geminiProfile: ProviderProfile<GeminiRequestPolicy> = {
     proposerCallDeadlineMs: 122_000,
     probeMinOutputTokens: 256,
   },
-  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  streaming: { firstChunkTimeoutMs: 120_000, chunkIdleTimeoutMs: 15_000 },
   retry: {
     maxAttempts: 2,
     timeoutRetry: true,

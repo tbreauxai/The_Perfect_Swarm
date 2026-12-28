@@ -179,7 +179,7 @@ export class SpecialistAffinityRouter {
 
             // Context-Capacity Filtering:
             // Evaluate payload token weight prior to role affinity.
-            // If chunk estimated tokens > 1,500, filter out low-capacity providers (maxInputTokens <= 1500, e.g. Groq)
+            // If chunk estimated tokens > 1,500, filter out low-capacity providers (maxInputTokens <= 1500)
             // from the candidate pool, directing large payloads to high-capacity providers (Gemini, NVIDIA).
             let eligibleAgents = agents;
             if (estTokens > 1500) {

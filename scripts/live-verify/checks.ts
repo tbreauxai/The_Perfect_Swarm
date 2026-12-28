@@ -61,7 +61,7 @@ const ROW_ID_RE = /^R\d+$/;
 // src/swarm/providers/groq.ts. Checks assert these bounds and structural
 // invariants, not baseline prompt/dossier snapshots, so retrieved lesson-text
 // size changes do not cause false failures.
-const GROQ_SEAT_MAX_PROMPT_CHARS = 5600;
+const GROQ_SEAT_MAX_PROMPT_CHARS = 8000;
 const GROQ_TPM_TOKEN_BUDGET = 7000;
 const GROQ_MIN_COMPLETION_TOKENS = 800;
 const GROQ_SINGLE_CALL_MAX_INPUT_TOKENS = GROQ_TPM_TOKEN_BUDGET - GROQ_MIN_COMPLETION_TOKENS;
