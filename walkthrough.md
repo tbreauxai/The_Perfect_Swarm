@@ -1,3 +1,18 @@
+# Gemini Cross-Repo Audit Fixes (B6, B9, B10)
+
+Branch `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`.
+
+## What changed
+- B6: `scripts/shadow-swarm/lineFreshness.ts` adds `chicagoSlateDateFromMs` using `America/Chicago`; `sourceDateFromMs` and `slateDateFromHeader` commence fallback use it. Regression in `lineFreshness.test.ts` covers 8:30 PM CT (`2026-12-29T02:30Z`) with and without a passed slate date.
+- B9: `scripts/shadow-swarm/lineMovement.ts` mirrors a spread opening sign only when the opening quote names the opposite side or is a bare one-sided home line, so explicit zero-crossing spreads keep row-perspective delta. Regression in `lineMovement.test.ts` covers home `-1.5 -> +0.5` (against) and `+1.5 -> -0.5` (for) with Critic and `isFreshContraSteamMovement` checks.
+- B10 compact vig: `src/swarm/engine/unifiedDossier.ts` computes raw implied probability for a one-row priced pool; `vigFreeMarketGrouping.test.ts` expects `R3` at `52.4%` and compact `mkt=52.4%`. Pools with more than two priced rows still skip.
+- B10 cited row: DuelOdds `src/services/swarm/normalizer/singlePick.ts` `resolveCitedRow` returns a row only when the token maps to exactly one event; regression added to `singlePickRowEvent.test.ts` in a separate DuelOdds PR.
+
+## What did not change
+- No board context, pick lists, shortlist filters, gate thresholds, roster, thinking, schema, migrations, Qdrant writes, deploy, or merge.
+
+---
+
 # Remove Invented Completion-Token Caps
 
 Branch `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). One PR; no merge, deploy, flag, env, migration, or odds pull.

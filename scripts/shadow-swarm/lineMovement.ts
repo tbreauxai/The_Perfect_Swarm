@@ -534,9 +534,19 @@ export function buildRowLineMovement(params: {
         currentValue !== 0 &&
         Math.sign(openValue) !== Math.sign(currentValue)
       ) {
-        // A one-sided market text (for example the home line only) maps to the
-        // opposite row side by mirroring the spread sign.
-        openValue = -openValue;
+        // Mirror only when the opening quote names the opposite side or is a bare
+        // one-sided home line copied onto the away row. An explicit same-side spread
+        // that crosses zero (for example home -1.5 -> +0.5) already uses the row sign.
+        const openSideHint = inferSideHint(openMeta.cleanText, params.header);
+        const explicitOppositeSide =
+          (openSideHint === 'home' || openSideHint === 'away') && openSideHint !== identity.side;
+        const bareOneSidedHome =
+          openSideHint === null &&
+          identity.side === 'away' &&
+          !chunkMatchesIdentity(openMeta.cleanText, identity, params.header);
+        if (explicitOppositeSide || bareOneSidedHome) {
+          openValue = -openValue;
+        }
       }
       if (
         openValue !== null &&

@@ -741,6 +741,43 @@ describe('shadow line freshness contract', () => {
     expect(pick.noPlayReason).toContain('stale_age');
   });
 
+  it('uses the America/Chicago slate date for evening-CT source and commence timestamps', () => {
+    const passedSlateDate = '2026-12-28';
+    // 2026-12-29T02:30Z is 8:30 PM CT on 2026-12-28 (9:30 PM CT game start at 03:30Z).
+    const asOf = '2026-12-29T02:30:00.000Z';
+    const commence = '2026-12-29T03:30:00.000Z';
+    const header = {
+      eventId: 'late-ct-1',
+      sport: 'basketball_nba',
+      away: 'Away A',
+      home: 'Home A',
+      commence,
+      options: [],
+    } as any;
+    const market = `SPR Home A -2.5(-110) / Away A +2.5(-110) | Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-29T02:00:00.000Z) -> Current: SPR Home A -2.5(-110) / Away A +2.5(-110) | as of ${asOf}`;
+    const freshness = buildRowLineFreshness({
+      placedLine: 'SPR Home A -2.5(-110)',
+      market,
+      header,
+      slateDate: passedSlateDate,
+      referenceTimeMs: Date.parse(asOf),
+    });
+    expect(freshness.sourceDate).toBe('2026-12-28');
+    expect(freshness.slateDate).toBe('2026-12-28');
+    expect(freshness.ageStatus).toBe('fresh');
+    expect(freshness.stale).toBe(false);
+
+    const headerOnlySlate = buildRowLineFreshness({
+      placedLine: 'SPR Home A -2.5(-110)',
+      market,
+      header,
+      referenceTimeMs: Date.parse(asOf),
+    });
+    expect(headerOnlySlate.sourceDate).toBe('2026-12-28');
+    expect(headerOnlySlate.slateDate).toBe('2026-12-28');
+    expect(headerOnlySlate.ageStatus).toBe('fresh');
+  });
+
   it('judges a late game by the passed slate date and still rejects a truly wrong-date snapshot', () => {
     const passedSlateDate = '2026-12-28';
     const now = new Date('2026-12-28T17:00:00.000Z');

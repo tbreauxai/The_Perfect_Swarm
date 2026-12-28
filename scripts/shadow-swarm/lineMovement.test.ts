@@ -127,6 +127,90 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(proposer.prompt).toContain('steam=false');
   });
 
+  it('keeps spread direction when an explicit line crosses zero in either direction', () => {
+    const makeEntry = (marketText: string) => ({
+      eventId: 'nba-1',
+      matchup: 'Away A @ Home A',
+      sport: 'basketball_nba',
+      fundamentals: '',
+      injuries: '',
+      market: marketText,
+      hasDirectionalSteam: true,
+      outCountDiff: 0,
+      netMarginGap: 0,
+    });
+
+    // Home line moves from -1.5 to +0.5: movement is toward Away, against the Home leg.
+    const towardAwayMarket =
+      'SPR Home A +0.5(-110) / Away A -0.5(-110) | Open: SPR Home A -1.5(-110) / Away A +1.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A +0.5(-110) / Away A -0.5(-110) | as of 2026-12-19T17:00:00.000Z';
+    const towardAway = movementFor({
+      label: 'SPR Home A +0.5(-110)',
+      market: towardAwayMarket,
+      side: 'Home A',
+      header: HEADER,
+    });
+    expect(towardAway.movement.opening.value).toBe(-1.5);
+    expect(towardAway.movement.current.value).toBe(0.5);
+    expect(towardAway.movement.delta).toBe(2);
+    expect(towardAway.movement.steam).toBe(true);
+    expect(towardAway.movement.steamAgainstLeg).toBe(true);
+    expect(towardAway.movement.steamForLeg).toBe(false);
+    expect(isFreshContraSteamMovement(towardAway.movement)).toBe(true);
+    const towardAwayCheck = buildCriticLineCheck({
+      row: 'R1',
+      label: 'SPR Home A +0.5(-110)',
+      marketKind: 'spread',
+      side: 'Home A',
+      rowEntry: {
+        rowId: 'R1',
+        text: 'SPR Home A +0.5(-110)',
+        eventId: 'nba-1',
+        lineFreshness: towardAway.freshness,
+        lineMovement: towardAway.movement,
+      },
+      header: HEADER,
+      entry: makeEntry(towardAwayMarket),
+    });
+    expect(towardAwayCheck.status).toBe('steam_against_leg');
+    expect(towardAwayCheck.movement).toBe('against');
+    expect(towardAwayCheck.reason).toContain('opening -1.5 current +0.5 delta +2');
+
+    // Home line moves from +1.5 to -0.5: movement is toward Home, for the Home leg.
+    const towardHomeMarket =
+      'SPR Home A -0.5(-110) / Away A +0.5(-110) | Open: SPR Home A +1.5(-110) / Away A -1.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -0.5(-110) / Away A +0.5(-110) | as of 2026-12-19T17:00:00.000Z';
+    const towardHome = movementFor({
+      label: 'SPR Home A -0.5(-110)',
+      market: towardHomeMarket,
+      side: 'Home A',
+      header: HEADER,
+    });
+    expect(towardHome.movement.opening.value).toBe(1.5);
+    expect(towardHome.movement.current.value).toBe(-0.5);
+    expect(towardHome.movement.delta).toBe(-2);
+    expect(towardHome.movement.steam).toBe(true);
+    expect(towardHome.movement.steamForLeg).toBe(true);
+    expect(towardHome.movement.steamAgainstLeg).toBe(false);
+    expect(isFreshContraSteamMovement(towardHome.movement)).toBe(false);
+    const towardHomeCheck = buildCriticLineCheck({
+      row: 'R1',
+      label: 'SPR Home A -0.5(-110)',
+      marketKind: 'spread',
+      side: 'Home A',
+      rowEntry: {
+        rowId: 'R1',
+        text: 'SPR Home A -0.5(-110)',
+        eventId: 'nba-1',
+        lineFreshness: towardHome.freshness,
+        lineMovement: towardHome.movement,
+      },
+      header: HEADER,
+      entry: makeEntry(towardHomeMarket),
+    });
+    expect(towardHomeCheck.status).toBe('matched');
+    expect(towardHomeCheck.movement).toBe('for');
+    expect(towardHomeCheck.reason).toContain('opening +1.5 current -0.5 delta -2');
+  });
+
   it('moved row is steam and Critic names steam_against_leg instead of silently approving', () => {
     // Away side opened +2.5, moved to +4.5: delta +2 is steam TOWARD home, AGAINST the away leg.
     const marketText = market(

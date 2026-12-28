@@ -166,6 +166,14 @@ function computeVigFreePctByRowId(options: Array<{ id?: string; text: string }>)
   }
   const fairById = new Map<string, number>();
   for (const [groupKey, group] of groups) {
+    if (group.length === 1) {
+      const seed = group[0]!;
+      const impliedPct = americanOddsToImpliedPct(seed.odds as number);
+      if (impliedPct !== undefined && impliedPct > 0 && impliedPct < 100) {
+        fairById.set(seed.id, impliedPct);
+      }
+      continue;
+    }
     if (group.length !== 2) {
       const kind = groupKey.startsWith('unclassified') ? 'unclassified row' : 'market pool';
       logVigFreeSkip(

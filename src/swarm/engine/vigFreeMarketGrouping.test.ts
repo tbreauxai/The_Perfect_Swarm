@@ -72,8 +72,7 @@ describe("Vig-free market grouping", () => {
     }
   });
 
-  it("leaves a one-sided total row unset instead of normalizing it with the ML pair", () => {
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+  it("computes a single-row total pool from its own implied price without using the ML pair", () => {
     const header = makeHeader([
       { id: "R1", text: "ML Home (-200)" },
       { id: "R2", text: "ML Away (+170)" },
@@ -81,10 +80,9 @@ describe("Vig-free market grouping", () => {
     ]);
     const fair = getVigFreeMarketProbabilitiesByRow(header);
     expect((fair.get("R1") ?? 0) + (fair.get("R2") ?? 0)).toBeCloseTo(100, 1);
-    expect(fair.get("R3")).toBeUndefined();
-    expect(debug).toHaveBeenCalledWith(expect.stringContaining("expected exactly 2 priced rows, got 1"));
+    expect(fair.get("R3")).toBeCloseTo(52.4, 1);
     const compact = formatCompactDossierRows(header);
-    expect(compact).not.toContain("R3:TOT O 220.5 mkt=");
+    expect(compact).toContain("R3:TOT O 220.5 mkt=52.4%");
   });
 
   it("leaves a three-row total group unset and logs the reason", () => {

@@ -72,8 +72,19 @@ export function parseLineIsoMs(value: unknown): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+const CHICAGO_SLATE_DATE = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Chicago',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function chicagoSlateDateFromMs(ms: number): string {
+  return CHICAGO_SLATE_DATE.format(new Date(ms));
+}
+
 function sourceDateFromMs(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  return chicagoSlateDateFromMs(ms);
 }
 
 export function extractMarketAsOf(market: unknown): string | null {
