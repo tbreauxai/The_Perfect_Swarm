@@ -116,7 +116,10 @@ function buildPagedPickableSlateBlock(shortlist: ProposerShortlistResult): strin
       if (!rowId) continue;
       lineByRow.set(
         rowId,
-        `${rowId} | event_id=${header.eventId} | ${header.away} @ ${header.home} | ${option.text}`,
+        // The matchup is already in the Game Slate header and dossier on the page;
+        // keep the offered line to row id, event id, and pick label so several
+        // whole events fit on each page under the seat char limit.
+        `${rowId} | event_id=${header.eventId} | ${option.text}`,
       );
     }
   }
