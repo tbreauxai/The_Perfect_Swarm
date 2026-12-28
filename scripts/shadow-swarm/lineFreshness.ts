@@ -354,6 +354,7 @@ export function buildSnapshotBoardFreshness(
     legs,
     rowMath: snapshot.rowMath ?? null,
     snapshotData: snapshot.data,
+    movementsByRow: board.movements,
     now: new Date(referenceMs),
   });
   return { ...board, engineVetoByRow };

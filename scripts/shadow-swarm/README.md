@@ -230,16 +230,19 @@ age-unavailable rows); the report top level also records a freshness summary wit
 
 `scripts/shadow-swarm/engineVeto.ts` mirrors the engine rule set (DuelOdds
 `scripts/shadow-engine-veto.ts`) using the frozen `row_math` exported in the snapshot and the
-snapshot dossier signals. Before a pick locks, the same code checks 6-hour line freshness, sharp
-contra-steam against the picked side (snapshot `Steam: TOWARD/AGAINST` or explicit
-`isSteamMove`/`steamDirection`), the moneyline `pFinal` floor, and the dynamic edge hurdle from
+snapshot dossier signals. Before a pick locks, the same code checks 6-hour line freshness, fresh
+computed contra-steam against the picked side (`isFreshContraSteamMovement` from `lineMovement.ts`:
+`steam === true`, `steamAgainstLeg === true`, and no `steamUnavailableReason`, the same rule the
+report uses), the moneyline `pFinal` floor, and the dynamic edge hurdle from
 `enginePolicy.ts` (`baseMinEdgeForMarket`, `computeDynamicEdgeHurdle`, `edgeGate`). Failures return
 the named no-play reason (`stale_leg_line`, `contra_steam_leg`, `p_final_below_min`,
 `edge_below_min`, and the other engine edge reasons). Missing `pFinal` or edge input skips only that
 check and records the same field name as DuelOdds, `skippedChecks: ["pFinal"]` or `["edge"]`, on
 the leg in `pick.json` and comparison output. Proposer and Critic prompts carry the precomputed
 engine result instead of restating thresholds; the Critic guard vetoes rows with an engine veto
-failure. The pick is still locked, including its reasoning and `skippedChecks`, before the actual
+failure. Stale, undated, or unavailable dossier `Steam:` text and the manager
+`isSteamMove`/`steamDirection` flags never veto a pick without fresh computed steam movement.
+The pick is still locked, including its reasoning and `skippedChecks`, before the actual
 bet lookup and comparison run.
 
 ## Proposer row shortlist (gate-aware)
@@ -311,8 +314,9 @@ it; totals use over=up/under=down.
 Proposer prompt rows show opening, current, delta, direction, and steam (missing openings use the
 compact `[om]` legend that names `opening_missing`/`delta=missing`/`steam=false` so the 7-game
 Gemini raw prompt still fits without paging). Critic task rows carry the same movement fields with
-as-of/source; a steam move against the cited leg returns line check status `steam_against_leg` with
-the named reason, and the deterministic line guard forces `approve`/`risk` to `veto` with that reason
+as-of/source; a fresh computed steam move against the cited leg returns line check status
+`steam_against_leg` with the named reason (stale, undated, or unavailable steam never reports
+movement against the leg), and the deterministic line guard forces `approve`/`risk` to `veto` with that reason
 (`vetoed_steam_against_leg`) instead of silent approval. The report records a `steam` summary
 (`thresholdPoints`, `thresholdMoneyline`, `windowMinutes`, `steamCount`/`steamRowIds`,
 `steamForLegCount`/`steamForLegRowIds`, `steamAgainstLegCount`/`steamAgainstLegRowIds`,

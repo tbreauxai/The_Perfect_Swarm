@@ -7,6 +7,7 @@ import { buildLockedPick, lockDailyPick } from './daily.ts';
 import { runDailyComparison } from './comparison.ts';
 import { ENGINE_LINE_STALE_MINUTES } from './engineVeto.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
+import { SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME } from './lineMovement.ts';
 import { buildProposerSeatPrompt } from './prompts.ts';
 
 const DATE = '2026-12-26';
@@ -130,7 +131,9 @@ function makeSnapshot(options: {
   });
 }
 
-function makeLockReport(picks: Array<{ row: string; reason?: string }>): any {
+function makeLockReport(
+  picks: Array<{ row: string; reason?: string; isSteamMove?: boolean; steamDirection?: string }>
+): any {
   return {
     tool: 'shadow-swarm',
     runId: 'run-engine-veto',
@@ -138,7 +141,12 @@ function makeLockReport(picks: Array<{ row: string; reason?: string }>): any {
     finalManagerResult: {
       ui_title: 'Engine veto lock card',
       summary: 'Engine veto test.',
-      picks: picks.map((pick) => ({ row: pick.row, reason: pick.reason || 'test leg' })),
+      picks: picks.map((pick) => ({
+        row: pick.row,
+        reason: pick.reason || 'test leg',
+        ...(pick.isSteamMove !== undefined ? { isSteamMove: pick.isSteamMove } : {}),
+        ...(pick.steamDirection ? { steamDirection: pick.steamDirection } : {}),
+      })),
       wageringPass: false,
       winProbability: 0.71,
       criticApproved: true,
@@ -179,9 +187,12 @@ describe('shadow pick engine veto rules', () => {
     expect(rejected.noPlayReason).toContain('age=420m');
   });
 
-  it('rejects a leg the old shadow rule accepted when snapshot sharp steam is against the picked side', () => {
+  it('rejects a leg the old shadow rule accepted when fresh computed steam is against the picked side', () => {
     const snapshot = makeSnapshot({
-      steam: 'Steam: TOWARD away Away One (-2.5 -> -4.5, 2.0 pts) | AGAINST home Home One',
+      markets: {
+        'nba-1':
+          'SPR Home One -2.5(-110) / Away One +2.5(-110) | Open: SPR Home One -4.5(-110) / Away One +4.5(-110) (as of 2026-12-26T13:50:00.000Z) -> Current: SPR Home One -2.5(-110) / Away One +2.5(-110) | Steam: TOWARD away Away One | AGAINST home Home One | as of 2026-12-26T14:00:00.000Z',
+      },
     });
     const pick = lockPick(snapshot);
     expect(pick.status).toBe('no_play');
@@ -189,6 +200,11 @@ describe('shadow pick engine veto rules', () => {
 
     // The shortlist drops the vetoed row from the pickable slate; full board context and freshness keep it.
     const board = buildSnapshotBoardFreshness(snapshot, { now: NOW, slateDate: DATE });
+    expect(board.movements.get('R1')).toMatchObject({
+      steam: true,
+      steamAgainstLeg: true,
+      steamUnavailableReason: null,
+    });
     const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain('Engine veto precomputed');
     const pickable = prompt.slice(prompt.indexOf('Game Slate:'), prompt.indexOf('Snapshot Context:'));
@@ -197,6 +213,48 @@ describe('shadow pick engine veto rules', () => {
     expect(prompt).toContain('Rows: R1:SPR Home One -2.5(-110)');
     expect(prompt).toContain('rows: R1:');
     expect(prompt).toContain('contra_steam_leg: R1');
+  });
+
+  it('does not veto on stale or undated dossier steam text or manager steam flags alone', () => {
+    const staleOpening = makeSnapshot({
+      markets: {
+        'nba-1':
+          'SPR Home One -2.5(-110) / Away One +2.5(-110) | Open: SPR Home One -4.5(-110) / Away One +4.5(-110) (as of 2026-12-25T10:00:00.000Z) -> Current: SPR Home One -2.5(-110) / Away One +2.5(-110) | Steam: TOWARD away Away One | AGAINST home Home One | as of 2026-12-26T14:00:00.000Z',
+      },
+    });
+    const stalePick = lockPick(staleOpening);
+    expect(stalePick.status).toBe('locked');
+    expect(stalePick.noPlayReason ?? '').not.toContain('contra_steam_leg');
+    const staleBoard = buildSnapshotBoardFreshness(staleOpening, { now: NOW, slateDate: DATE });
+    expect(staleBoard.movements.get('R1')?.steam).toBe(false);
+    expect(staleBoard.movements.get('R1')?.steamUnavailableReason).toBe(
+      SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME
+    );
+    expect(staleBoard.engineVetoByRow?.get('R1')?.failure).toBeNull();
+
+    const undated = makeSnapshot({
+      markets: {
+        'nba-1':
+          'SPR Home One -2.5(-110) / Away One +2.5(-110) | Steam: TOWARD away Away One | AGAINST home Home One | as of 2026-12-26T14:00:00.000Z',
+      },
+    });
+    const undatedPick = lockPick(undated);
+    expect(undatedPick.status).toBe('locked');
+    expect(undatedPick.noPlayReason ?? '').not.toContain('contra_steam_leg');
+
+    const managerFlagPick = buildLockedPick({
+      report: makeLockReport([
+        { row: 'R1', isSteamMove: true, steamDirection: 'against_pick' },
+        { row: 'R2' },
+        { row: 'R3' },
+      ]),
+      snapshot: undated,
+      date: DATE,
+      lessons: null,
+      now: NOW,
+    });
+    expect(managerFlagPick.status).toBe('locked');
+    expect(managerFlagPick.noPlayReason ?? '').not.toContain('contra_steam_leg');
   });
 
   it('rejects low moneyline pFinal and low edge, and applies the dynamic edge hurdle', () => {

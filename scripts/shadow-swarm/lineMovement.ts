@@ -677,6 +677,20 @@ export function buildRowLineMovement(params: {
   };
 }
 
+/**
+ * Single rule for a fresh contra-steam veto: movement must be computed steam
+ * against the leg with a usable, fresh opening/current timestamp. Dossier
+ * Steam text alone never satisfies this rule.
+ */
+export function isFreshContraSteamMovement(movement: RowLineMovement | null | undefined): boolean {
+  return Boolean(
+    movement &&
+      movement.steam === true &&
+      movement.steamAgainstLeg === true &&
+      !movement.steamUnavailableReason
+  );
+}
+
 function formatSignedNumber(value: number | null): string {
   if (value === null) return 'unavailable';
   return value > 0 ? `+${value}` : `${value}`;

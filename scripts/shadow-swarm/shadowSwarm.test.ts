@@ -991,7 +991,7 @@ describe('shadow swarm run', () => {
     });
   });
 
-  it('flags steam, forces a named steam_against_leg Critic veto, and reports steam and missing-opening counts', async () => {
+  it('flags steam, names steam_against_leg on the line check and contra_steam_leg on the engine veto, and reports steam and missing-opening counts', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
     handlers.critic = () =>
@@ -1040,15 +1040,16 @@ describe('shadow swarm run', () => {
     const verdicts = (criticSeat.parsedJson as any).verdicts;
     const r1Verdict = verdicts.find((entry: any) => entry.row === 'R1');
     expect(r1Verdict.verdict).toBe('veto');
-    expect(r1Verdict.note).toContain('steam_against_leg');
+    expect(r1Verdict.note).toContain('contra_steam_leg');
+    expect(r1Task?.engineVeto?.failure).toBe('contra_steam_leg: R1');
     expect(report.consensus?.criticLineGuardAdjustments).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           row: 'R1',
           from: 'approve',
           to: 'veto',
-          action: 'vetoed_steam_against_leg',
-          basis: 'steam_against_leg',
+          action: 'vetoed_engine_veto',
+          basis: 'contra_steam_leg: R1',
         }),
       ])
     );
