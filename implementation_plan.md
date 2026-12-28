@@ -1,3 +1,13 @@
+# NVIDIA Lightning Fallback Timeout (B3)
+
+Branch `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524). Plain bug fix only; no flags, roster, thinking, provider profile values, board, pick lists, shortlist, schema, migrations, Qdrant, deploy, or merge.
+
+- B3: a1 NVIDIA Lightning fallback request timeout must use the timeout the caller asked for (seat budget, page window, or run request timeout), bounded by the run deadline, instead of hardcoding 360s.
+- a2 Super-VL high thinking reserve audit value: current value is 21,504 (super-vl 6,144 × high 3.5); report only, no reserve or thinking change.
+- One regression test in `nvidia.test.ts`; docs updated.
+
+---
+
 # Paging Fit + Failover Schema Fixes (B1, B5)
 
 Branch `fix/paging-fit-failover-schema` from merged main `00e45703` (#523). Plain audit bug fixes only; no change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking levels, provider profile values, schema, migrations, Qdrant writes, deploy, or merge.
