@@ -242,6 +242,7 @@ export function fitProposerSeatContent(params: {
   const maxPages = Math.max(
     FULL_SLATE_PAGE_MAX_CALLS,
     Math.ceil(headers.length / Math.max(1, MAX_REASONING_GAMES_PER_CALL)),
+    headers.length,
   );
   const fitWithCompose = (composePrompt: ReturnType<typeof composeFor>): FitSeatContentResult => fitSeatContent({
     provider,
