@@ -275,7 +275,16 @@ tests still pass. When `row_math` is present and zero rows qualify, the shortlis
 shortlist to narrow only the pickable slate in `buildSlateSection` and `buildProposerSeatPrompt`.
 Context text, dossier `Rows:` lines, gap lines, the freshness block, and
 `buildPagedSnapshotContextMap` stay on the full board. Critic and Manager still receive the full
-board. `seatContent.ts` wiring is a follow-up after PR #510 merges.
+board.
+
+The paged proposer path (`fitProposerSeatContent` in `seatContent.ts`) uses the same shortlist.
+Every page still carries the full board in the Game Slate headers, dossier `Rows:` lines, snapshot
+context, and freshness block. Each page also carries a plain `Pickable Slate` block that lists only
+gate-passing rows in R# order with no cap, and states that rows outside that list are context only
+and not pickable. Both `a1` and `a2` get the same offered list. When `row_math` is absent, paging
+keeps the legacy full-slate prompt. When zero rows pass the gate, `runShadowSwarm` returns
+`finalStatus: 'no_play'` with reason `no_gate_eligible_rows` before any seat call, and the pick
+builder keeps that named reason.
 
 ## Opening/current line movement and steam
 

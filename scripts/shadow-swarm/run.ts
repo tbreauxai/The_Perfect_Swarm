@@ -63,6 +63,10 @@ import {
   type RenderedLessonIds,
 } from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
+import {
+  buildProposerShortlist,
+  PROPOSER_SHORTLIST_NO_GATE_ELIGIBLE_ROWS,
+} from './proposerShortlist.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildCriticRowLineChecks } from './criticLineSource.ts';
 import { mergeScorecardSeatPages } from '../../src/swarm/promptFitPolicy.ts';
@@ -1967,6 +1971,22 @@ async function executeManagerSeat(params: {
   }
 }
 
+function summarizeSnapshotForReport(snapshot: ShadowSnapshot): ShadowRunReport['snapshot'] {
+  return {
+    task: snapshot.task,
+    eventIds: snapshot.eventIds,
+    dataBytes: new TextEncoder().encode(snapshot.data).length,
+    games: snapshot.eventIds.length,
+    rows: new Set(Array.from(snapshot.data.matchAll(/\b(R\d+)\b/g), (match) => match[1])).size,
+    scorecardMode: snapshot.scorecardMode,
+    ...(typeof snapshot.allowParlay === 'boolean' ? { allowParlay: snapshot.allowParlay } : {}),
+    ...(typeof snapshot.allowSameGame === 'boolean' ? { allowSameGame: snapshot.allowSameGame } : {}),
+    ...(snapshot.domain ? { domain: snapshot.domain } : {}),
+    ...(snapshot.domains ? { domains: snapshot.domains } : {}),
+    agents: snapshot.agents.map((agent) => ({ ...agent })),
+  };
+}
+
 function deriveFinalStatus(managerResult: any): ShadowFinalStatus {
   if (!managerResult || typeof managerResult !== 'object') return 'failed';
   const picks = Array.isArray(managerResult.picks) ? managerResult.picks : [];
@@ -2829,6 +2849,46 @@ export async function runShadowSwarm(
     referenceTimeMs: options.referenceTimeMs,
     slateDate: options.slateDate,
   });
+  // Zero gate-eligible rows short-circuits before any seat or provider call.
+  // Never send a full-board slate in its place.
+  const proposerShortlist = buildProposerShortlist({ snapshot, boardFreshness });
+  if (!proposerShortlist.bypassed && proposerShortlist.offeredRowIds.length === 0) {
+    const reason = PROPOSER_SHORTLIST_NO_GATE_ELIGIBLE_ROWS;
+    const finishedAt = new Date();
+    const seats = SEAT_ORDER.map((seat, index) =>
+      makeSkippedSeat(seat, index + 1, snapshot, {}, reason)
+    );
+    const lessonsSummary = summarizeLessons(options.lessons, [], { ruleIds: [], observationIds: [] });
+    return {
+      tool: 'shadow-swarm',
+      runId,
+      snapshotId: snapshot.snapshotId,
+      inputKind: snapshot.inputKind,
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+      durationMs: Math.max(0, finishedAt.getTime() - startedMs),
+      seatOrder: [...SEAT_ORDER],
+      parallelGroups: PARALLEL_GROUPS.map((group) => [...group]),
+      snapshot: summarizeSnapshotForReport(snapshot),
+      seats,
+      finalStatus: 'no_play',
+      finalManagerResult: {
+        status: 'no_play',
+        wageringPass: true,
+        picks: [],
+        criticApproved: false,
+        reason,
+        summary: reason,
+      },
+      errors: [],
+      lessons: lessonsSummary,
+      freshness: runFreshnessSummary(boardFreshness),
+      steam: runSteamSummary(boardFreshness),
+      fallbacks: [],
+      degradedDiversity: false,
+      providerReport: globalProviderLimiter.getProviderReport(),
+    };
+  }
   const a1ProposalDroppedRowIds: string[] = [];
   const a2ProposalDroppedRowIds: string[] = [];
   const renderedLessonsBySeat = new Map<string, RenderedLessonIds>();
@@ -3866,19 +3926,7 @@ export async function runShadowSwarm(
     durationMs: Math.max(0, finishedAt.getTime() - startedMs),
     seatOrder: [...SEAT_ORDER],
     parallelGroups: PARALLEL_GROUPS.map((group) => [...group]),
-    snapshot: {
-      task: snapshot.task,
-      eventIds: snapshot.eventIds,
-      dataBytes: new TextEncoder().encode(snapshot.data).length,
-      games: snapshot.eventIds.length,
-      rows: new Set(Array.from(snapshot.data.matchAll(/\b(R\d+)\b/g), (match) => match[1])).size,
-      scorecardMode: snapshot.scorecardMode,
-      ...(typeof snapshot.allowParlay === 'boolean' ? { allowParlay: snapshot.allowParlay } : {}),
-      ...(typeof snapshot.allowSameGame === 'boolean' ? { allowSameGame: snapshot.allowSameGame } : {}),
-      ...(snapshot.domain ? { domain: snapshot.domain } : {}),
-      ...(snapshot.domains ? { domains: snapshot.domains } : {}),
-      agents: snapshot.agents.map((agent) => ({ ...agent })),
-    },
+    snapshot: summarizeSnapshotForReport(snapshot),
     seats,
     finalStatus,
     finalManagerResult,
