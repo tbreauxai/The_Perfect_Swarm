@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { AnalystScorecardSchema, CriticScorecardSchema } from "../types.ts";
 import {
   isScorecardMode,
@@ -18,6 +18,12 @@ import { getDegraded } from "./partialResult.ts";
 import { SwarmContext } from "../context.ts";
 import { Agent } from "../agent.ts";
 import { ProviderRegistry } from "../providers/registry.ts";
+import { GroqAdapter } from "../providers/groq.ts";
+import { NvidiaAdapter } from "../providers/nvidia.ts";
+import { OpenRouterAdapter } from "../providers/openrouter.ts";
+import { CloudflareAdapter } from "../providers/cloudflare.ts";
+import { CohereAdapter } from "../providers/cohere.ts";
+import { buildGeminiRequestConfig } from "../providers/gemini.ts";
 
 const VALID = {
   seat: "a1",
@@ -317,6 +323,10 @@ describe("R2-S2 validation and repair", () => {
 
   it("Groq strict schema lists every property in required on every object node", () => {
     const schemas = [
+      buildScorecardResponseSchema(AnalystScorecardSchema, false),
+      buildScorecardResponseSchema(AnalystScorecardSchema, true),
+      buildScorecardResponseSchema(CriticScorecardSchema, false),
+      buildScorecardResponseSchema(CriticScorecardSchema, true),
       buildScorecardResponseSchema(AnalystScorecardSchema, false, { includeLimits: true }),
       buildScorecardResponseSchema(AnalystScorecardSchema, true, { includeLimits: true }),
       buildScorecardResponseSchema(CriticScorecardSchema, false, { includeLimits: true }),
@@ -338,7 +348,7 @@ describe("R2-S2 validation and repair", () => {
     const analyst = schemas[1]!;
     expect(analyst.properties.picks.items.required).toEqual(expect.arrayContaining(["row", "note", "win_probability"]));
     expect(analyst.required).toEqual(expect.arrayContaining(["seat", "picks", "parlay", "win_probability", "status"]));
-    expect(buildScorecardResponseSchema(AnalystScorecardSchema, false).properties.picks.items.required).toEqual(["row"]);
+    expect(buildScorecardResponseSchema(AnalystScorecardSchema, false).properties.picks.items.required).toEqual(["row", "note", "win_probability"]);
   });
 
   it("still invalid after the repair -> unstructured (<= 600 chars) and the seat is degraded, never throws", async () => {
@@ -712,5 +722,187 @@ describe("L78 scorecard win_probability", () => {
       "Quant"
     );
     expect(report.insights).toContain("Win probability R12 67.5%");
+  });
+});
+
+describe("scorecard response schema required field for every provider", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const schemaV2 = buildScorecardResponseSchema(AnalystScorecardSchema, true);
+  const schemaV2Limits = buildScorecardResponseSchema(AnalystScorecardSchema, true, { includeLimits: true });
+
+  const assertRequiredLists = (node: any, path = "$") => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach((value, index) => assertRequiredLists(value, `${path}[${index}]`));
+      return;
+    }
+    if (node.type === "object" || node.properties) {
+      expect(Array.isArray(node.required), `${path}.required is a list`).toBe(true);
+      expect([...node.required].sort(), `${path}.required lists every property`).toEqual(
+        Object.keys(node.properties || {}).sort()
+      );
+      expect(node.additionalProperties, `${path}.additionalProperties`).toBe(false);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "properties" && value && typeof value === "object") {
+        for (const [prop, propSchema] of Object.entries(value as Record<string, unknown>)) {
+          assertRequiredLists(propSchema, `${path}.properties.${prop}`);
+        }
+      } else if (key !== "required") {
+        assertRequiredLists(value, `${path}.${key}`);
+      }
+    }
+  };
+
+  // Groq strict structured-output rules: every object node closes with
+  // additionalProperties:false and lists every property in required.
+  const groqStrictValidatorPasses = (root: any): boolean => {
+    const visit = (node: any): boolean => {
+      if (!node || typeof node !== "object") return true;
+      if (Array.isArray(node)) return node.every(visit);
+      if (node.type === "object" || node.properties || node.required) {
+        if (node.additionalProperties !== false) return false;
+        if (!Array.isArray(node.required)) return false;
+        const keys = Object.keys(node.properties || {});
+        if (keys.length !== node.required.length) return false;
+        if (!keys.every((key) => node.required.includes(key))) return false;
+      }
+      for (const forbidden of ["anyOf", "oneOf", "allOf", "not"]) {
+        if (forbidden in node) return false;
+      }
+      return Object.values(node).every(visit);
+    };
+    return visit(root);
+  };
+
+  const captureBodies = async (): Promise<any[]> => {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            choices: [{ message: { content: '{"seat":"a1","picks":[]}' }, finish_reason: "stop" }],
+          }),
+        } as any;
+      })
+    );
+    return bodies;
+  };
+
+  const strictConfig = (schema: Record<string, any>) => ({
+    responseMimeType: "application/json",
+    responseJsonSchema: schema,
+    strictJsonSchema: true,
+  });
+
+  it("builds every provider request schema with a required list and a Groq-valid shape", async () => {
+    expect(groqStrictValidatorPasses(schemaV2)).toBe(true);
+    expect(groqStrictValidatorPasses(schemaV2Limits)).toBe(true);
+
+    const providerSchemas: Array<{ provider: string; schema: any }> = [];
+
+    {
+      const bodies = await captureBodies();
+      await new GroqAdapter().call({
+        apiKey: "gsk-test",
+        modelName: "openai/gpt-oss-120b",
+        prompt: "Return the scorecard JSON.",
+        role: "a1",
+        agentId: "a1",
+        config: strictConfig(schemaV2Limits),
+      } as any);
+      const schema = bodies[0]?.response_format?.json_schema?.schema;
+      expect(bodies[0]?.response_format?.type).toBe("json_schema");
+      providerSchemas.push({ provider: "groq", schema });
+      expect(groqStrictValidatorPasses(schema)).toBe(true);
+    }
+
+    {
+      const bodies = await captureBodies();
+      await new NvidiaAdapter().call({
+        apiKey: "nvapi-test",
+        modelName: "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+        prompt: "Return the scorecard JSON.",
+        role: "a1",
+        agentId: "a1",
+        config: strictConfig(schemaV2),
+      } as any);
+      providerSchemas.push({ provider: "nvidia", schema: bodies[0]?.response_format?.json_schema?.schema });
+    }
+
+    {
+      const bodies = await captureBodies();
+      await new OpenRouterAdapter().call({
+        apiKey: "sk-or-v1-test",
+        modelName: "openrouter/free",
+        prompt: "Return the scorecard JSON.",
+        role: "a1",
+        agentId: "a1",
+        config: strictConfig(schemaV2),
+      } as any);
+      providerSchemas.push({ provider: "openrouter", schema: bodies[0]?.response_format?.json_schema?.schema });
+    }
+
+    {
+      const bodies = await captureBodies();
+      await new CloudflareAdapter().call({
+        apiKey: "acct:token",
+        modelName: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "Return the scorecard JSON.",
+        role: "a1",
+        agentId: "a1",
+        config: strictConfig(schemaV2),
+      } as any);
+      providerSchemas.push({ provider: "cloudflare", schema: bodies[0]?.response_format?.json_schema?.schema });
+    }
+
+    {
+      const bodies = await captureBodies();
+      await new CohereAdapter().call({
+        apiKey: "co-key",
+        modelName: "command-a-03-2025",
+        prompt: "Return the scorecard JSON.",
+        role: "a1",
+        agentId: "a1",
+        config: { responseMimeType: "application/json", responseJsonSchema: schemaV2 },
+      } as any);
+      providerSchemas.push({ provider: "cohere", schema: bodies[0]?.response_format?.json_schema?.schema });
+    }
+
+    // Gemini keeps JSON mode for proposer seats but omits the schema (PR #510);
+    // non-proposer seats keep the schema, which must still be valid.
+    const baseOptions = {
+      apiKey: "gem-key",
+      modelName: "gemini-3.5-flash-lite",
+      prompt: "Return the scorecard JSON.",
+      config: strictConfig(schemaV2),
+    };
+    const geminiCriticConfig = buildGeminiRequestConfig("gemini-3.5-flash-lite", {
+      ...baseOptions,
+      role: "critic",
+      agentId: "critic",
+    } as any);
+    providerSchemas.push({ provider: "gemini", schema: geminiCriticConfig.responseJsonSchema });
+    const geminiProposerConfig = buildGeminiRequestConfig("gemini-3.5-flash-lite", {
+      ...baseOptions,
+      role: "a1",
+      agentId: "a1",
+    } as any);
+    expect(geminiProposerConfig.responseMimeType).toBe("application/json");
+    expect(geminiProposerConfig.responseJsonSchema).toBeUndefined();
+
+    for (const { provider, schema } of providerSchemas) {
+      expect(Array.isArray(schema?.required), `${provider} root required is a list`).toBe(true);
+      assertRequiredLists(schema);
+      expect(groqStrictValidatorPasses(schema), `${provider} schema passes the Groq strict validator`).toBe(true);
+    }
   });
 });

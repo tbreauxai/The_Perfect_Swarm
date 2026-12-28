@@ -1130,3 +1130,12 @@ Base: `main` `22733c7b` (#508). Shadow a2 locked NO_PLAY `all_providers_exhauste
 - [x] QA: added `scripts/shadow-swarm/pageSizeChainFit.test.ts` for exact 29,202-char 4-game split under 5,600, no all-providers-unfit over-cap lock, and lessons-only trim keeping all games/rows; updated stale huge-lesson shadow expectations and limiter fixtures. `npx tsc --noEmit` exit 0; `npm run lint` exit 0; architecture map exit 0 (no diff); shadow `seatModelFit` 21 passed / 1 pre-existing baseline timeout failure; new + engine paging tests pass (3 files / 12 tests).
 - [x] QA full suite: `npm run test:unit` 3,422 passed / 22 failed / 6 skipped; all 22 are the pre-existing baseline failures (20 stale repro/shadow, `dossierCoverageGaps`, `morning/gameBlackboard`).
 - [ ] Not done yet: commit/PR merge by Tyler, then live 4-game fresh-odds proof of #508 and page fit.
+
+---
+
+## **[Groq Scorecard Schema Required | 2026-12-28 | `fix/scorecard-schema-required`]**
+Base: `origin/main` `3c81936` (#513). Live run TPS `67b76e68`: Groq returned HTTP 400 `invalid JSON schema: required is required` on a1 page 1/5.
+- [x] Architect: `buildScorecardResponseSchema` only listed every property in `required` when `includeLimits` (primarily Groq) was set; a scorecard schema built for a non-Groq primary and reused on a Groq fallback had subset `required` arrays, so Groq strict structured outputs rejected it.
+- [x] Codesmith: every object node in `buildScorecardResponseSchema` now always sets `required` to all of its property keys; `includeLimits` only controls `maxLength`/`maxItems`. Property shape is unchanged. Updated the architecture map note.
+- [x] QA: updated the Groq strict schema test to cover limit and non-limit schemas; added a provider-request regression test for Groq, NVIDIA, OpenRouter, Cloudflare, Cohere and Gemini that asserts `required` exists and lists every property on every object node, and that the Groq schema shape passes the strict validator. `npm run lint` exit 0; targeted engine tests 44 passed; providers + proposer tests 280 passed; shadow-swarm suite 160 passed, only the 2 known baseline failures (`seatModelFit` timeout, `shadowSwarm` maxTokens).
+- [ ] Not done: merge, deploy, live run. Read-only slate-date report delivered; no date logic change.
