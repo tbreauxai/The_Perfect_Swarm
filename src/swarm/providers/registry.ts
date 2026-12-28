@@ -7,6 +7,8 @@ import { GITHUB_MODELS_RETIRED_MESSAGE } from './github.ts';
 import { CloudflareAdapter } from './cloudflare.ts';
 import { NvidiaAdapter } from './nvidia.ts';
 import { SimulatedAdapter } from './simulated.ts';
+import { getProviderProfile, registerTestProviderProfile, UnknownProviderProfileError } from './profiles/registry.ts';
+import { simulatedProfile } from './profiles/simulated.ts';
 
 /**
  * The simulated adapter fabricates output instead of calling a model: it returns
@@ -66,6 +68,19 @@ export class ProviderRegistry {
             throw new Error(`Provider '${adapter.providerName}' was removed from the provider roster and cannot be registered.`);
         }
         this.adapters.set(key, adapter);
+        // Tests can register mock adapters under custom names. Give those explicit
+        // test-only mocks the simulated profile; production lookup still throws.
+        if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test') {
+            try {
+                getProviderProfile(key);
+            } catch (err) {
+                if (err instanceof UnknownProviderProfileError) {
+                    registerTestProviderProfile(key, { ...simulatedProfile, id: key as any, testOnly: true });
+                } else {
+                    throw err;
+                }
+            }
+        }
     }
 
     static get(providerName: string): ProviderAdapter {

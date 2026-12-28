@@ -1,8 +1,5 @@
 import { estimateTokens } from '../telemetry.ts';
 
-export const STREAM_FIRST_CHUNK_TIMEOUT_MS = 20_000;
-export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 15_000;
-
 export type StreamTimeoutKind = 'first_chunk' | 'chunk_idle' | 'hard_ceiling';
 
 export interface StreamWatchdogMetrics {
@@ -20,8 +17,8 @@ export interface StreamWatchdogMetrics {
 export interface StreamWatchdogOptions {
   providerLabel: string;
   hardTimeoutMs: number;
-  firstChunkTimeoutMs?: number;
-  chunkIdleTimeoutMs?: number;
+  firstChunkTimeoutMs: number;
+  chunkIdleTimeoutMs: number;
   onTimeout?: (kind: StreamTimeoutKind) => void;
 }
 
@@ -29,8 +26,8 @@ export function createStreamTimeoutError(
   providerLabel: string,
   kind: StreamTimeoutKind,
   hardTimeoutMs: number,
-  firstChunkTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS,
-  chunkIdleTimeoutMs = STREAM_CHUNK_IDLE_TIMEOUT_MS
+  firstChunkTimeoutMs: number,
+  chunkIdleTimeoutMs: number
 ): Error & Record<string, any> {
   const message = kind === 'first_chunk'
     ? `[TIMEOUT] ${providerLabel} stream first chunk timed out after ${firstChunkTimeoutMs}ms.`
@@ -47,8 +44,9 @@ export function createStreamTimeoutError(
 }
 
 /**
- * Three streaming timers: first chunk (20s), chunk idle (15s, reset on every
- * chunk including thinking chunks), and the seat hard ceiling.
+ * Three streaming timers: first chunk and chunk idle (both supplied by the
+ * provider profile; idle resets on every chunk including thinking chunks), and
+ * the seat hard ceiling.
  */
 export class StreamWatchdog {
   private readonly providerLabel: string;
@@ -73,8 +71,8 @@ export class StreamWatchdog {
   constructor(options: StreamWatchdogOptions) {
     this.providerLabel = options.providerLabel;
     this.hardTimeoutMs = Math.max(1, options.hardTimeoutMs);
-    this.firstChunkTimeoutMs = options.firstChunkTimeoutMs ?? STREAM_FIRST_CHUNK_TIMEOUT_MS;
-    this.chunkIdleTimeoutMs = options.chunkIdleTimeoutMs ?? STREAM_CHUNK_IDLE_TIMEOUT_MS;
+    this.firstChunkTimeoutMs = options.firstChunkTimeoutMs;
+    this.chunkIdleTimeoutMs = options.chunkIdleTimeoutMs;
     this.onTimeout = options.onTimeout;
     this.stopPromise = new Promise<never>((_, reject) => {
       this.rejectStop = reject;

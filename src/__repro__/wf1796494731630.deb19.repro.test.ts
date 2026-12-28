@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../swarm/agent.ts';
 import { ProviderRegistry } from '../swarm/providers/registry.ts';
-import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../swarm/capabilityRegistry.ts';
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../swarm/providers/profiles/registry.ts';
 
 describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-safe failover', () => {
   const originalFlag = process.env.SWARM_QUANT_OPENROUTER_REASONING;

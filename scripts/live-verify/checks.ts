@@ -1,5 +1,5 @@
 import { FIXTURE_EXPECTATIONS, type FixtureKind } from './fixtures.ts';
-import { NVIDIA_REASONING_SEAT_TIMEOUT_MS } from '../../src/swarm/capabilityRegistry.ts';
+import { NVIDIA_REASONING_SEAT_TIMEOUT_MS } from '../../src/swarm/providers/profiles/registry.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
 import type { LearningMorningProbeSummary } from './serviceProbes.ts';
 

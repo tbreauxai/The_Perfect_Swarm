@@ -4,7 +4,7 @@ import { AnalysisLifecycle } from '../swarm/lifecycle.ts';
 import { SwarmContext } from '../swarm/context.ts';
 import { globalProviderLimiter } from '../swarm/providers/limiter.ts';
 import { MANAGER_CHAIN, buildManagerChain } from '../swarm/seatChainPolicy.ts';
-import { MANAGER_CALL_DEADLINE_MS } from '../swarm/capabilityRegistry.ts';
+import { MANAGER_CALL_DEADLINE_MS } from '../swarm/seatRuntime.ts';
 import {
   auditCriticPremiseContradictions,
   dedupePicksByDistinctEventId

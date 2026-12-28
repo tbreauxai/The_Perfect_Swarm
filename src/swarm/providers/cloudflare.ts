@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { getModelOutputProfile, getProviderRequestPolicy, getSeatOutputTokenCap } from './profiles/registry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /**
@@ -50,7 +50,7 @@ export class CloudflareAdapter implements ProviderAdapter {
             seat: options.agentId,
             role: options.role
         });
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || getProviderRequestPolicy('cloudflare').defaultTimeoutMs;
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
         const modelName = normalizeCloudflareModelId(options.modelName);
         const modelProfile = getModelOutputProfile('cloudflare', modelName);

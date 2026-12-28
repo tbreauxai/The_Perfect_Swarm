@@ -46,7 +46,7 @@ import { createAnalystExecutor } from './analystExecution.ts';
 import { getProviderChunkLimits } from '../promptFitPolicy.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
-import { getModelCapabilities } from '../capabilityRegistry.ts';
+import { getModelCapabilities } from '../providers/profiles/registry.ts';
 import { getSignalDeadlineAt } from '../utils/abort.ts';
 import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
 import { isScorecardMode } from './scorecard.ts';

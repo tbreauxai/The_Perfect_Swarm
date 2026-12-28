@@ -1,7 +1,8 @@
-import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, assessProviderCapacityFailure, extractProviderErrorStatus, is503, isTransientGeminiRetryable, computeGemini503JitterMs, RETRY_503_BACKOFF_MS } from './limiter.ts';
+import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, assessProviderCapacityFailure, extractProviderErrorStatus, is503, isTransientGeminiRetryable, computeGemini503JitterMs } from './limiter.ts';
 import type { ProviderCallOptions } from './adapter.ts';
 import { createAbortError, getSignalDeadlineAt, throwIfAborted } from '../utils/abort.ts';
-import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS, getModelCapabilities } from '../capabilityRegistry.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../seatRuntime.ts';
+import { getModelCapabilities, getProviderProfile, resolveSeatProfile } from './profiles/registry.ts';
 import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /** Tail budget kept for the critic stage and manager/aggregation before any timeout retry. */
@@ -162,10 +163,12 @@ export function resolveSameModelRetryGate(input: SameModelRetryGateInput): SameM
   };
 }
 
-export const MAX_CALL_ATTEMPTS = 2;
-export const RETRY_429_MAX_WAIT_MS = 8_000;
-export const RETRY_429_JITTER_MIN_MS = 200;
-export const RETRY_429_JITTER_MAX_MS = 800;
+// Test-facing aliases derived from the provider profiles.
+const RETRY_PROFILE = getProviderProfile('gemini').retry;
+export const MAX_CALL_ATTEMPTS = RETRY_PROFILE.maxAttempts;
+export const RETRY_429_MAX_WAIT_MS = RETRY_PROFILE.retry429MaxWaitMs;
+export const RETRY_429_JITTER_MIN_MS = RETRY_PROFILE.retry429JitterMinMs;
+export const RETRY_429_JITTER_MAX_MS = RETRY_PROFILE.retry429JitterMaxMs;
 
 export type CallFailureKind =
   | 'abort'
@@ -250,23 +253,41 @@ export interface ResolveCallPolicyInput {
 export function resolveCallPolicy(input: ResolveCallPolicyInput): CallPolicy {
   const provider = String(input.provider || '').trim().toLowerCase();
   const singleAttempt = Boolean(input.noRetry || input.role === 'billing-preflight' || provider === 'billing-preflight');
-  const maxAttempts = singleAttempt ? 1 : MAX_CALL_ATTEMPTS;
-  const timeoutRetry = !singleAttempt && (input.timeoutRetry ?? provider === 'gemini');
+  const retryProfile = resolveSeatProfile(provider, undefined, { role: input.role }).retry;
+  if (singleAttempt) {
+    return {
+      provider,
+      maxAttempts: 1,
+      timeoutRetry: false,
+      formatDowngrade: false,
+      // Any 429/quota is a run-level park signal for the provider, never a
+      // same-provider backoff retry inside the same run.
+      retry429: false,
+      retry429MaxWaitMs: retryProfile.retry429MaxWaitMs,
+      transientRetry: false,
+      transientBackoffMs: retryProfile.transientBackoffMs,
+      transientBackoffKind: retryProfile.transientBackoffKind,
+      retry429JitterMinMs: retryProfile.retry429JitterMinMs,
+      retry429JitterMaxMs: retryProfile.retry429JitterMaxMs
+    };
+  }
+  const maxAttempts = retryProfile.maxAttempts;
+  const timeoutRetry = input.timeoutRetry ?? retryProfile.timeoutRetry;
   return {
     provider,
     maxAttempts,
     timeoutRetry,
-    formatDowngrade: !singleAttempt && input.formatDowngrade !== false,
+    formatDowngrade: input.formatDowngrade !== false && retryProfile.formatDowngrade,
     // Any 429/quota is a run-level park signal for the provider, never a
     // same-provider backoff retry inside the same run.
-    retry429: false,
-    retry429MaxWaitMs: RETRY_429_MAX_WAIT_MS,
-    transientRetry: !singleAttempt && input.transientRetry !== false,
-    transientBackoffMs: RETRY_503_BACKOFF_MS,
-    transientBackoffKind: provider === 'gemini' ? 'gemini_jitter' : 'fixed',
-    retry429JitterMinMs: RETRY_429_JITTER_MIN_MS,
-    retry429JitterMaxMs: RETRY_429_JITTER_MAX_MS,
-    ...(!singleAttempt && input.aliasFallbackModel ? { aliasFallbackModel: input.aliasFallbackModel } : {})
+    retry429: retryProfile.retry429,
+    retry429MaxWaitMs: retryProfile.retry429MaxWaitMs,
+    transientRetry: input.transientRetry !== false && retryProfile.transientRetry,
+    transientBackoffMs: retryProfile.transientBackoffMs,
+    transientBackoffKind: retryProfile.transientBackoffKind,
+    retry429JitterMinMs: retryProfile.retry429JitterMinMs,
+    retry429JitterMaxMs: retryProfile.retry429JitterMaxMs,
+    ...(input.aliasFallbackModel ? { aliasFallbackModel: input.aliasFallbackModel } : {})
   };
 }
 

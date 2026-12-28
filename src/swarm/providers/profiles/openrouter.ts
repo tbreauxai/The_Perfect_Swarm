@@ -1,0 +1,82 @@
+import type { OpenRouterRequestPolicy, ProviderProfile } from './types.ts';
+
+export const openrouterProfile: ProviderProfile<OpenRouterRequestPolicy> = {
+  id: 'openrouter',
+  capabilities: {
+    contextSize: 200_000,
+    maxInputTokens: 6_000,
+    seatInputTokens: 6_000,
+    maxPromptChars: 22_000,
+    maxToolResultChars: 12_000,
+    maxToolCalls: 20,
+    tools: true,
+    adHocTools: true,
+    jsonSchema: true,
+    supportsStrictJsonSchema: true,
+    requestsPerMinute: 20,
+    requestsPerDay: 50,
+    concurrency: 1,
+    minSpacingMs: 0,
+    managed: true,
+    managerContextTokens: 16_000,
+    managerPromptChars: 32_000,
+    managerInputTokens: 6_000,
+    seatTimeoutBaseMs: 18_000,
+    seatTimeoutPerPageMs: 6_000,
+  },
+  unknownModel: {
+    capabilities: {},
+    outputProfile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 0 },
+  },
+  modelOverrides: {
+    'nvidia/nemotron-3.5-lightning:free': { contextSize: 1_000_000 },
+  },
+  modelOutputProfiles: [
+    { match: /super-vl|nemotron-3\.5-super/, outputProfile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 } },
+    {
+      match: /nemotron|openrouter\/free|^free$|gpt-oss|deepseek|qwq|reason/,
+      outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
+    },
+  ],
+  requestPolicy: {
+    defaultTimeoutMs: 30_000,
+    toolLoopCallDeadlineMs: 30_000,
+    reasoningTimeoutMs: 120_000,
+  },
+  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  retry: {
+    maxAttempts: 2,
+    timeoutRetry: false,
+    formatDowngrade: true,
+    retry429: false,
+    retry429MaxWaitMs: 8_000,
+    retry429JitterMinMs: 200,
+    retry429JitterMaxMs: 800,
+    transientRetry: true,
+    transientBackoffMs: 1_000,
+    transientBackoffKind: 'fixed',
+    streamTimeoutNoRetry: true,
+  },
+  fallback: { aliasFallbackModel: 'openrouter/free' },
+  dailyReset: {
+    name: 'utc_midnight',
+    timeZone: 'UTC',
+    description: 'midnight UTC',
+  },
+  seatOutput: {
+    seatCapTokens: 12_000,
+    timeDerivedWireCaps: [{ match: /super-vl|nemotron-3\.5-super/, tokens: 24_576 }],
+    raisedOutputCapFamilies: [],
+    raiseWhenReasoningReserve: true,
+    analystJsonVisibleAnswer: true,
+    defaultThinkingRate: 55,
+    thinkingRateSeeds: [
+      { match: /super-vl|nemotron-3\.5-super/, tokensPerSecond: 64 },
+      { match: /lightning/, tokensPerSecond: 135 },
+    ],
+  },
+  rolePatches: {},
+  roleModelPatches: [
+    { role: 'quantProposer', match: /lightning/i, patch: { defaultThinkingLevel: 'high' } },
+  ],
+};

@@ -26,7 +26,7 @@ import {
 } from './adapter.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
 import { buildLockedPick } from './daily.ts';
-import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../../src/swarm/capabilityRegistry.ts';
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../../src/swarm/providers/profiles/registry.ts';
 import { runShadowSwarm, writeShadowReport } from './run.ts';
 
 const SECRET = 'SNAPSHOT_SECRET_SHOULD_NOT_LEAK';

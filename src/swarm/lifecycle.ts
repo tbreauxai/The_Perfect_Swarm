@@ -16,7 +16,7 @@ import {
 import type { UnifiedGameDossierEntry } from './engine/unifiedDossier.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
-import { getModelCapabilities } from './capabilityRegistry.ts';
+import { getModelCapabilities } from './providers/profiles/registry.ts';
 import { estimateTokens } from './providers/limiter.ts';
 import { planDeterministicLegRepair } from './engine/legRepair.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './engine/runDebugRecord.ts';

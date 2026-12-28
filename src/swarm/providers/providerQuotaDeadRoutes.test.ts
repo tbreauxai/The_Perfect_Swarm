@@ -15,7 +15,7 @@ import {
 import {
   getProviderDailyResetName,
   nextProviderDailyReset,
-} from "../capabilityRegistry.ts";
+} from "./profiles/registry.ts";
 import { ProviderRegistry } from "./registry.ts";
 
 function makeClock(start: number) {

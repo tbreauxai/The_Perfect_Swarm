@@ -17,10 +17,9 @@ import {
   CRITIC_SEAT_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS,
   MANAGER_SEAT_DEADLINE_MS,
-  boundExplicitOutputCap,
-  getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
-} from './capabilityRegistry.ts';
+} from './seatRuntime.ts';
+import { boundExplicitOutputCap, getProviderMaxOutputTokens } from './providers/profiles/registry.ts';
 import { ToolRegistry } from './tools/registry.ts';
 import {
   getSeatCallDeadlineMs,

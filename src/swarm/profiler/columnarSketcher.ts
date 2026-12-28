@@ -5,7 +5,7 @@
  * plus top z-score outlier rows, and sizes shards to each specialist seat's provider input token ceiling.
  */
 
-import { getModelCapabilities } from '../capabilityRegistry.ts';
+import { getModelCapabilities } from '../providers/profiles/registry.ts';
 
 export interface ColumnSketch {
     name: string;

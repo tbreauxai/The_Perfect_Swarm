@@ -3,7 +3,7 @@ import { GroqAdapter } from "./groq.ts";
 import { CohereAdapter } from "./cohere.ts";
 import { OpenRouterAdapter } from "./openrouter.ts";
 import { buildGeminiRequestConfig } from "./gemini.ts";
-import { applyReasoningOutputReserve } from "../capabilityRegistry.ts";
+import { applyReasoningOutputReserve } from "./profiles/registry.ts";
 
 describe("provider reasoning configuration", () => {
   afterEach(() => {

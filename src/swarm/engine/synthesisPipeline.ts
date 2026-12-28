@@ -42,7 +42,7 @@ import {
 import { compileDebateDigest } from './coordinationPipeline.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { getAppProfile } from '../appProfiles.ts';
-import { getModelCapabilities } from '../capabilityRegistry.ts';
+import { getModelCapabilities } from '../providers/profiles/registry.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { formatRunDebugOutputDigest, recordRunDebugAgreement, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './runDebugRecord.ts';
 import {

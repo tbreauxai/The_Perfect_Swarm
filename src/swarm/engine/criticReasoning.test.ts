@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import { Agent } from "../agent.ts";
 import { SwarmContext } from "../context.ts";
 import { ProviderRegistry } from "../providers/registry.ts";
 import { ToolRegistry } from "../tools/index.ts";
 import { createAnalystExecutor } from "./analystExecution.ts";
-import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from "../capabilityRegistry.ts";
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS, registerTestProviderProfile, clearTestProviderProfiles } from "../providers/profiles/registry.ts";
+import { simulatedProfile } from "../providers/profiles/simulated.ts";
 
 const lbStub: any = {
   calculateScore: () => 0,
@@ -30,6 +31,8 @@ function makeExecutor(scorecardMode: boolean) {
 }
 
 describe("early Risk Critic reasoning configuration", () => {
+  afterEach(() => clearTestProviderProfiles());
+
   it("keeps critic reasoning on in scorecard mode with no invented 800-token scorecard cap", async () => {
     const configs: any[] = [];
     const critic: any = {
@@ -90,6 +93,9 @@ describe("early Risk Critic reasoning configuration", () => {
   it("keeps reasoning on for the early critic and does not fall back when the primary succeeds", async () => {
     let adapterOptions: any = null;
     let fallbackCalls = 0;
+    for (const mockName of ["l26-primary-mock", "l26-fallback-mock"]) {
+      registerTestProviderProfile(mockName, { ...simulatedProfile, id: mockName as any, testOnly: true });
+    }
     ProviderRegistry.register({
       providerName: "l26-primary-mock",
       async call(options: any) {

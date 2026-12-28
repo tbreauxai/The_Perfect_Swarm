@@ -17,7 +17,7 @@ import {
   MARKET_NVIDIA_CALL_DEADLINE_MS,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
   NVIDIA_REASONING_SEAT_TIMEOUT_MS,
-} from '../capabilityRegistry.ts';
+} from '../providers/profiles/registry.ts';
 import { ANALYST_WINDOW_MS } from '../server/runLimits.ts';
 
 function createMockTool(name: string, summary: string = `[${name} summary]`): SwarmTool {
