@@ -14,7 +14,8 @@ export const cohereProfile: ProviderProfile<CohereRequestPolicy> = {
     jsonSchema: true,
     supportsStrictJsonSchema: false,
     requestsPerMinute: 20,
-    requestsPerDay: 1_000,
+    // Trial quota is 1,000 API calls per month, not per day.
+    requestsPerMonth: 1_000,
     concurrency: 1,
     minSpacingMs: 3_000,
     managed: true,
@@ -28,7 +29,10 @@ export const cohereProfile: ProviderProfile<CohereRequestPolicy> = {
     capabilities: {},
     outputProfile: { realMaxOutputTokens: 8_192, reasoningReserveTokens: 0 },
   },
-  modelOverrides: {},
+  modelOverrides: {
+    'command-a-plus-05-2026': { contextSize: 128_000 },
+    'command-a-plus': { contextSize: 128_000 },
+  },
   modelOutputProfiles: [
     { match: /command-a-plus/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 } },
     { match: /command-a-reasoning/, outputProfile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 } },
@@ -37,7 +41,7 @@ export const cohereProfile: ProviderProfile<CohereRequestPolicy> = {
     defaultTimeoutMs: 30_000,
     toolLoopCallDeadlineMs: 30_000,
   },
-  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  streaming: { firstChunkTimeoutMs: 30_000, chunkIdleTimeoutMs: 15_000 },
   retry: {
     maxAttempts: 2,
     timeoutRetry: false,

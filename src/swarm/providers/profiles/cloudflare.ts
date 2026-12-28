@@ -30,7 +30,13 @@ export const cloudflareProfile: ProviderProfile<CloudflareRequestPolicy> = {
     capabilities: {},
     outputProfile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 },
   },
-  modelOverrides: {},
+  modelOverrides: {
+    // Model normalization strips the `@cf/` prefix, so keys are normalized IDs.
+    'qwen/qwen3.8-27b': { contextSize: 262_144 },
+    'openai/gpt-oss-120b': { contextSize: 128_000 },
+    'openai/gpt-oss-20b': { contextSize: 128_000 },
+    'meta/llama-3.3-70b-instruct-fp8-fast': { contextSize: 24_000 },
+  },
   modelOutputProfiles: [
     // Cloudflare gpt-oss hides reasoning inside completion tokens.
     { match: /gpt-oss-120b/, outputProfile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 6_144 } },
@@ -42,7 +48,7 @@ export const cloudflareProfile: ProviderProfile<CloudflareRequestPolicy> = {
     defaultTimeoutMs: 30_000,
     toolLoopCallDeadlineMs: 30_000,
   },
-  streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  streaming: { firstChunkTimeoutMs: 30_000, chunkIdleTimeoutMs: 15_000 },
   retry: {
     maxAttempts: 2,
     timeoutRetry: false,

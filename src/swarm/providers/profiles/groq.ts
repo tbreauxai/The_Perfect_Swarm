@@ -4,23 +4,26 @@ export const groqProfile: ProviderProfile<GroqRequestPolicy> = {
   id: 'groq',
   capabilities: {
     contextSize: 131_072,
-    maxInputTokens: 1_500,
-    // Live analyst paging uses the Groq TPM window (7,000) as the per-page guard.
-    // Real critic prompts total about 1,800-2,500 tokens, so the critic guard uses
-    // that same window instead of the old 1,500-token cap.
-    criticInputTokens: 7_000,
-    seatInputTokens: 7_000,
-    maxPromptChars: 5_600,
+    maxInputTokens: 2350,
+    // The 8,000-char page cap is about 2,200 input tokens for seats and critics;
+    // 2,350 keeps the 64-game full board inside the fixed 10-page policy and critic paging valid.
+    criticInputTokens: 2350,
+    seatInputTokens: 2350,
+    maxPromptChars: 8_000,
     maxToolResultChars: 2_000,
     maxToolCalls: 6,
     tools: true,
     adHocTools: false,
     jsonSchema: true,
     supportsStrictJsonSchema: true,
-    tokensPerMinute: 7_000,
-    requestsPerMinute: 30,
-    requestsPerDay: 1_000,
+    // Published free tier: 10 RPM / 100 RPD / 8,000 TPM / 200,000 TPD per model.
+    tokensPerMinute: 8_000,
+    // Our tested safety floor, below the published 8,000 TPM.
+    effectiveTpm: 7_000,
+    tokensPerDay: 200_000,
     concurrency: 1,
+    // Free-tier quotas are per model; do not also cap them provider-wide.
+    quotaScope: 'model',
     minSpacingMs: 0,
     managed: true,
     managerContextTokens: 6_000,
@@ -37,28 +40,46 @@ export const groqProfile: ProviderProfile<GroqRequestPolicy> = {
     injuryPrefetchCap: 8,
   },
   unknownModel: {
-    capabilities: {},
+    // Unknown Groq models get the published free-tier per-model quota.
+    capabilities: {
+      requestsPerMinute: 10,
+      requestsPerDay: 100,
+      tokensPerMinute: 8_000,
+      tokensPerDay: 200_000,
+      effectiveTpm: 7_000,
+    },
     outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
   },
   modelOverrides: {
+    // Free-tier limits are scoped per model; each model has its own bucket.
     'openai/gpt-oss-120b': {
-      // Published free-tier limit is 8K TPM; the limiter keeps a 7K floor.
-      // Observed key cap is 100 RPD; keep the pre-call model counter below the 429.
+      requestsPerMinute: 10,
       requestsPerDay: 100,
+      tokensPerMinute: 8_000,
+      tokensPerDay: 200_000,
+      effectiveTpm: 7_000,
     },
-    'openai/gpt-oss-20b': { requestsPerDay: 100 },
-    'llama-3.3-70b-versatile': { tokensPerMinute: 12_000 },
+    'openai/gpt-oss-20b': {
+      requestsPerMinute: 10,
+      requestsPerDay: 100,
+      tokensPerMinute: 8_000,
+      tokensPerDay: 200_000,
+      effectiveTpm: 7_000,
+    },
+    'qwen/qwen3.8-27b': {
+      requestsPerMinute: 10,
+      requestsPerDay: 100,
+      tokensPerMinute: 8_000,
+      tokensPerDay: 200_000,
+      effectiveTpm: 7_000,
+    },
+    'llama-3.3-70b-versatile': { tokensPerMinute: 12_000, effectiveTpm: 12_000 },
   },
   modelOutputProfiles: [
     { match: /gpt-oss-120b/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 } },
     { match: /gpt-oss-20b/, outputProfile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 } },
     { match: /qwen3\.8-27b/, outputProfile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 1_024 } },
   ],
-  publishedModelTokensPerMinute: {
-    'openai/gpt-oss-120b': 8_000,
-    'openai/gpt-oss-20b': 8_000,
-    'llama-3.3-70b-versatile': 12_000,
-  },
   requestPolicy: {
     defaultTimeoutMs: 30_000,
     toolLoopCallDeadlineMs: 20_000,

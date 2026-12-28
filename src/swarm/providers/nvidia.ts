@@ -2,7 +2,7 @@ import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPrefl
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { getProviderProfile, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat, resolveSeatProfile } from './profiles/registry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getObservedThinkingTokensPerSecond, getPracticalMaxOutputTokens, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { getSignalDeadlineAt } from '../utils/abort.ts';
 
 const NVIDIA_POLICY = getProviderProfile('nvidia').requestPolicy;
@@ -14,8 +14,6 @@ export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = NVIDIA_POLICY.ultraMinTimeoutMs!;
 export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_POLICY.ultraMaxTimeoutMs!;
 // Critic calls get 150s per attempt so the 330s critic stage fits a timeout + fallback answer.
 export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = NVIDIA_POLICY.criticMaxTimeoutMs!;
-// Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
-export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = NVIDIA_POLICY.superFallbackTimeoutMs!;
 // a1's lightning fallback keeps one attempt, but that attempt gets the full reasoning-seat window.
 export const NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS = NVIDIA_POLICY.quantLightningFallbackTimeoutMs!;
 
@@ -73,7 +71,8 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isSuperModel = isNvidiaSuperModel(options.modelName);
         const isSuperFallbackSeat = isSuperModel && !isNvidiaManagerOrCriticSeat(options.role, options.agentId);
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
-        // Nemotron 3.5 Super analyst fallbacks get the 45s thinking deadline.
+        // Non-proposer Nemotron 3.5 Super fallbacks size their timeout from the profile
+        // thinking reserve plus answer tokens at the observed thinking rate.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
         // Quant a1 and Market a2 proposer seats are matched by seat id or role,
         // not only by the seat's primary provider.
@@ -93,19 +92,46 @@ export class NvidiaAdapter implements ProviderAdapter {
             ? policy.quantLightningFallbackTimeoutMs!
             : (isMarketProposer ? policy.marketTimeoutMs! : policy.quantTimeoutMs!);
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
+        const superFallbackCap = isSuperFallbackSeat && !isBillingPreflight
+            ? getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId, {
+                visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
+                thinkingLevel: seatThinkingLevel
+            })
+            : null;
+        const superFallbackObservedRate = superFallbackCap
+            ? getObservedThinkingTokensPerSecond('nvidia', options.modelName)
+            : 0;
+        const superFallbackReserveMs = superFallbackCap
+            ? Math.ceil(
+                ((superFallbackCap.thinkingTokens + superFallbackCap.answerTokens + superFallbackCap.marginTokens) /
+                    Math.max(1, superFallbackObservedRate)) * 1000
+            )
+            : 0;
+        const runDeadlineAtForSuper = getSignalDeadlineAt(options.signal);
+        const superFallbackTimeoutMs = isSuperFallbackSeat && !isBillingPreflight
+            ? Math.max(
+                1,
+                Math.min(
+                    superFallbackReserveMs,
+                    ...(runDeadlineAtForSuper !== undefined ? [Math.max(1, Math.floor(runDeadlineAtForSuper - Date.now()))] : [])
+                )
+            )
+            : undefined;
         const requestedTimeout =
             options.timeoutMs ||
             options.config?.timeoutMs ||
-            (isProposer
-                ? proposerTimeoutMs
-                : (isSlowModel
-                    ? policy.ultraTimeoutMs!
-                    : (isSuperFallbackSeat
-                        ? policy.superFallbackTimeoutMs!
-                        : policy.defaultNonSlowTimeoutMs!)));
+            (isBillingPreflight
+                ? BILLING_PREFLIGHT_TIMEOUT_MS
+                : (isProposer
+                    ? proposerTimeoutMs
+                    : (isSlowModel
+                        ? policy.ultraTimeoutMs!
+                        : (isSuperFallbackSeat
+                            ? superFallbackTimeoutMs!
+                            : policy.defaultNonSlowTimeoutMs!))));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
         // Quant a1 and Market a2 get the profile reasoning-seat window (bounded by the run deadline),
-        // including a Super fallback; other Super analyst fallbacks stay capped at 45s.
+        // including a Super fallback; other Super analyst fallbacks use the reserve/rate window.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
             ? policy.criticMaxTimeoutMs!
@@ -129,7 +155,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                     : (isSlowModel
                     ? Math.min(Math.max(requestedTimeout, policy.ultraMinTimeoutMs!), slowModelMaxTimeoutMs)
                         : (isSuperFallbackSeat
-                            ? Math.min(requestedTimeout, policy.superFallbackTimeoutMs!)
+                            ? superFallbackTimeoutMs!
                             : requestedTimeout))));
         const practicalMax = getPracticalMaxOutputTokens('nvidia', options.modelName, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('nvidia', options.modelName, options.agentId, options.role);

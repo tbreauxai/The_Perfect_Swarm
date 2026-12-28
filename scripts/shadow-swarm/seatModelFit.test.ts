@@ -309,11 +309,11 @@ describe('seat model capability fit', () => {
   it('uses one capability profile keyed by provider/model', () => {
     const groq = getModelCapabilities('groq', 'openai/gpt-oss-120b');
     expect(groq.contextSize).toBeGreaterThan(0);
-    expect(groq.maxInputTokens).toBe(1500);
+    expect(groq.maxInputTokens).toBe(2350);
     expect('maxOutputTokens' in groq).toBe(false);
     expect(groq.tools).toBe(true);
     expect(groq.jsonSchema).toBe(true);
-    expect(groq.maxPromptChars).toBe(5600);
+    expect(groq.maxPromptChars).toBe(8000);
     expect(getModelCapabilities('groq', 'llama-3.3-70b-versatile').tokensPerMinute).toBe(12000);
     expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').jsonSchema).toBe(false);
   });
@@ -505,7 +505,7 @@ describe('seat model capability fit', () => {
     const a2Bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
     for (const call of a2Calls) {
       expect(seatContentFits(call.system, call.prompt, a2Bounds)).toBe(true);
-      expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(5600);
+      expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(8000);
       expect(call.system).not.toContain('http://');
       // Same seat content: page headings cover all 37 events across pages.
     }
@@ -683,15 +683,15 @@ describe('seat model capability fit', () => {
     const bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
     for (const page of fit.pages) {
       expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
-      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(8000);
     }
     const joined = fit.pages.map(page => page.prompt).join('\n');
     for (const line of lessonLines) {
       expect(joined).toContain(line);
     }
     const lessonOnlyPages = fit.pages.filter(page => /Lessons delivery page/i.test(page.prompt));
-    // 14,358 chars against 5,600 per page needs at least 3 pages; greedy boundary packing hits that minimum.
-    expect(lessonOnlyPages).toHaveLength(3);
+    // 14,358 chars against 8,000 per page needs at least 2 pages; greedy boundary packing hits that minimum.
+    expect(lessonOnlyPages).toHaveLength(2);
     for (const page of lessonOnlyPages) {
       expect(page.systemInstruction.length + page.prompt.length).toBeGreaterThan(5000);
       expect(page.prompt).toContain('"seat":"a2"');
@@ -819,7 +819,7 @@ describe('seat model capability fit', () => {
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
     const hugeDoc = parseLessonsMarkdown(
-      ['## Observations', `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`].join('\n'),
+      ['## Observations', `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(30000)}`].join('\n'),
     );
     const groqOnlyAgents = SIGNALS.map((agent) => ({
       ...agent,
@@ -1021,7 +1021,7 @@ describe('seat model capability fit', () => {
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
-        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`,
+        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(12000)}`,
       ].join('\n'),
     );
     const hugeBlock = renderLessonsPromptBlock(hugeDoc);
@@ -1246,7 +1246,7 @@ describe('seat model capability fit', () => {
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     vi.spyOn(globalProviderLimiter, 'run').mockImplementation(((_req: any, fn: any) => fn()) as any);
-    const citedRows = Array.from({ length: 18 }, (_, i) => `R${i + 1}`);
+    const citedRows = Array.from({ length: 22 }, (_, i) => `R${i + 1}`);
     const a1Card = {
       ...A1_CARD,
       picks: [{ row: 'R1', note: 'home form edge' }],
@@ -1338,7 +1338,7 @@ describe('seat model capability fit', () => {
     expect(expected.fit.pages).toHaveLength(1);
     expect(expected.fit.unfitReason).toContain('block=contract');
     expect(expected.fit.unfitReason).toContain('trimmed=critic_prompt_compaction');
-    expect(expected.fit.unfitReason).toContain('provider_limit=22000 chars');
+    expect(expected.fit.unfitReason).toContain('provider_limit=28000 chars');
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -1392,7 +1392,7 @@ describe('seat model capability fit', () => {
     expect(primaryFailure.reason).toContain('provider_unfit_for_model:openrouter/nvidia/nemotron-3.5-lightning:free');
     expect(primaryFailure.reason).toMatch(/block=contract size=\d+ chars/);
     expect(primaryFailure.reason).toContain('trimmed=critic_prompt_compaction');
-    expect(primaryFailure.reason).toContain('provider_limit=22000 chars');
+    expect(primaryFailure.reason).toContain('provider_limit=28000 chars');
     const groqFailure = critic.providerFailures![1]!;
     expect(groqFailure).toMatchObject({
       seat: 'critic',
@@ -1404,7 +1404,7 @@ describe('seat model capability fit', () => {
     expect(groqFailure.reason).toContain('provider_unfit_for_model:groq/openai/gpt-oss-20b');
     expect(groqFailure.reason).toMatch(/block=\S+ size=\d+ chars/);
     expect(groqFailure.reason).toMatch(/trimmed=\S+/);
-    expect(groqFailure.reason).toContain('provider_limit=5600 chars');
+    expect(groqFailure.reason).toContain('provider_limit=8000 chars');
 
     // No trimming: the backup received the primary fit's exact pages and characters.
     const cohereCriticCallsCaptured = cohereCaptured.filter((call) => /critic|risk/i.test(call.role));
@@ -1525,8 +1525,8 @@ describe('seat model capability fit', () => {
     expect(critic.error).toContain('unfit_capacity_hint: seat=critic');
     expect(critic.error).toContain('keyed providers that can take the seat content unchanged: none');
     expect(critic.providerFailures![0]!.reason).toContain('trimmed=critic_prompt_compaction');
-    expect(critic.providerFailures![0]!.reason).toContain('provider_limit=22000 chars');
-    expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=5600 chars');
+    expect(critic.providerFailures![0]!.reason).toContain('provider_limit=28000 chars');
+    expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=8000 chars');
     const namedError = report.errors.find(
       (entry) => entry.seat === 'critic' && entry.errorCode === 'all_providers_exhausted',
     );
@@ -1556,7 +1556,7 @@ describe('seat model capability fit', () => {
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
-        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`,
+        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(12000)}`,
       ].join('\n'),
     );
     const hugeBlock = renderLessonsPromptBlock(hugeDoc);
@@ -1854,7 +1854,7 @@ describe('seat model capability fit', () => {
       'openrouter',
       'nvidia/nemotron-3.5-lightning:free',
     );
-    expect(expected.fit.fit.strategy).toBe('unfit');
+    expect(expected.fit.fit.strategy).toBe('trimmed');
     const hint = buildAllUnfitHintLine({
       seat: 'critic',
       seatKind: 'critic',
@@ -1869,10 +1869,10 @@ describe('seat model capability fit', () => {
     });
     expect(hint).toContain('unfit_capacity_hint: seat=critic content_pages=1');
     expect(hint).toContain(
-      'keyed providers that can take the seat content unchanged: cohere/command-a-03-2025 (provider_limit=28000 chars)',
+      'keyed providers that can take the seat content unchanged: cohere/command-a-03-2025 (provider_limit=28000 chars), openrouter/nvidia/nemotron-3.5-lightning:free (provider_limit=28000 chars)',
     );
     expect(hint).toContain(
-      'keyed providers that cannot: openrouter/nvidia/nemotron-3.5-lightning:free (provider_limit=22000 chars), groq/openai/gpt-oss-20b (provider_limit=5600 chars)',
+      'keyed providers that cannot: groq/openai/gpt-oss-20b (provider_limit=8000 chars)',
     );
   });
 

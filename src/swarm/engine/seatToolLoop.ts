@@ -77,7 +77,7 @@ export const MANAGER_SEAT_DEADLINE_MS = SEAT_MANAGER_DEADLINE_MS;
 export const SEAT_DEADLINE_MS = ANALYST_SEAT_DEADLINE_MS;
 // Offline seats (grading and the morning judge) run without a person waiting, so they can wait out
 // a provider token window instead of aborting. The limiter allows a 65s budget wait
-// (DEFAULT_STRICT_BUDGET_WAIT_MS), then Groq caps the request at 18s. One call needs both,
+// (DEFAULT_STRICT_BUDGET_WAIT_MS), then Groq caps the request at 20s. One call needs both,
 // and two rounds at the worst case.
 // L42: when a run signal carries an absolute deadline, cap each seat so the
 // critic stage and cluster aggregation/synthesis always keep tail budget.

@@ -305,7 +305,7 @@ export async function runScorecardCritic(p: {
       SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
       COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
     ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
-    // Try every usable critic target: a tight fallback (e.g. Groq 5,600 chars) can
+    // Try every usable critic target: a tight fallback (e.g. Groq 8,000 chars) can
     // fail to fit the fixed frame while a larger free provider (22k-28k) can page it.
     const selected = selectCriticPagePlan({
       candidates: criticLimitCandidates,

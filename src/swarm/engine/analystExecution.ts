@@ -1768,7 +1768,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     providerCaps.seatInputTokens,
                     pagedChainBounds?.maxInputTokens ?? providerCaps.seatInputTokens,
                 );
-                const providerTpm = providerCaps.tokensPerMinute;
+                const providerTpm = providerCaps.effectiveTpm ?? providerCaps.tokensPerMinute;
                 const toolSchemaReserve = 2;
                 const pagedCallerScorecardBlock = hasCallerScorecards
                     ? parseCallerScorecardRuleset({
@@ -2198,7 +2198,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             credential: { ...item.credential, provider, ...(modelName ? { modelName } : {}) },
                             budget: seatBudget(provider, modelName),
                             maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
-                            ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
+                            ...(typeof (caps.effectiveTpm ?? caps.tokensPerMinute) === 'number' ? { tpm: caps.effectiveTpm ?? caps.tokensPerMinute } : {})
                         });
                     }
                     if (out.length === 0) {
@@ -2211,7 +2211,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             credential: { ...primaryCredential, provider, ...(modelName ? { modelName } : {}) },
                             budget: seatBudget(provider, modelName),
                             maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
-                            ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
+                            ...(typeof (caps.effectiveTpm ?? caps.tokensPerMinute) === 'number' ? { tpm: caps.effectiveTpm ?? caps.tokensPerMinute } : {})
                         });
                     }
                     return out;

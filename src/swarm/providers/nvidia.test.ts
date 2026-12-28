@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from './profiles/registry.ts';
 
@@ -598,7 +598,7 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies[0].max_tokens).toBe(24_576);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
-        expect(capturedBodies[1].max_tokens).toBe(16_384);
+        expect(capturedBodies[1].max_tokens).toBe(32_768);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
         expect(capturedBodies[1].reasoning_effort).toBe('high');
     });
@@ -1019,7 +1019,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=16384`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=32768`
             ]);
         } finally {
             warnSpy.mockRestore();

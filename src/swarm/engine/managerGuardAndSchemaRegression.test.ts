@@ -39,9 +39,9 @@ describe('manager guard, schema limits, and truncated JSON retry regressions', (
 
   it('raises the Groq critic guard above real critic prompt totals (~1,800-2,500 tokens)', () => {
     const limits = resolveCriticPromptLimitInfo({ provider: 'groq', modelName: 'openai/gpt-oss-120b' });
-    expect(limits.maxPromptChars).toBe(5_600);
-    expect(limits.maxInputTokens).toBe(7_000);
-    // ~1,700 tokens, under the 5,600 char cap: rejected by the old 1,500-token guard, accepted now.
+    expect(limits.maxPromptChars).toBe(8_000);
+    expect(limits.maxInputTokens).toBe(2_350);
+    // ~1,700 tokens, under the 2,350-token cap: rejected by the old 1,500-token guard, accepted now.
     const realSizedCriticPrompt = 'ab '.repeat(1_700);
     expect(criticPromptFitsProvider('groq', realSizedCriticPrompt)).toBe(true);
   });

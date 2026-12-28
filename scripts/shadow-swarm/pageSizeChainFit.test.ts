@@ -170,7 +170,7 @@ describe('page size against the smallest provider limit in the seat chain', () =
     const smallest = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
     for (const page of fit.pages) {
       expect(seatContentFits(page.systemInstruction, page.prompt, smallest)).toBe(true);
-      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(8000);
     }
     const joined = fit.pages.map((page) => page.prompt).join('\n');
     for (const header of parseGameHeaders(snapshot.data, undefined)) {
@@ -235,13 +235,13 @@ describe('page size against the smallest provider limit in the seat chain', () =
     expect(report.errors.some((entry) => /all_providers_exhausted|provider_unfit/i.test(entry.message))).toBe(false);
     const groqMarketCalls = calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role));
     expect(groqMarketCalls.length).toBeGreaterThan(0);
-    expect(groqMarketCalls.every((call) => call.chars <= 5600)).toBe(true);
+    expect(groqMarketCalls.every((call) => call.chars <= 8000)).toBe(true);
   });
 
   it('trims only the lessons section on a huge lesson block and keeps all games and rows', async () => {
     vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
-    const hugeBlock = `Jarvis Shadow Lessons (huge test)\nRules:\n- [RULE-HUGE] ${'x'.repeat(7000)}`;
+    const hugeBlock = `Jarvis Shadow Lessons (huge test)\nRules:\n- [RULE-HUGE] ${'x'.repeat(12000)}`;
     const snapshot = adaptShadowSnapshot(makeRequest(3719, 1, SIGNALS));
     const role = 'Market Proposer';
     const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, hugeBlock);

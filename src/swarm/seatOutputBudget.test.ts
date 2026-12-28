@@ -514,7 +514,7 @@ describe('Stage 1 thinking output budget', () => {
     expect(bodies.at(-1).chat_template_kwargs).toBeUndefined();
   });
 
-  it('defaults the a1 NVIDIA lightning fallback to high (14,336 reserve, 15,648 wire cap)', async () => {
+  it('defaults the a1 NVIDIA lightning fallback to high (14,336 reserve, 32,768 wire cap)', async () => {
     const a1Lightning = {
       provider: 'nvidia',
       model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -535,7 +535,7 @@ describe('Stage 1 thinking output budget', () => {
       thinkingTokens: 14_336,
       answerTokens: 800,
       marginTokens: 512,
-      cap: 16_384,
+      cap: 32_768,
     });
 
     const bodies: any[] = [];
@@ -558,11 +558,11 @@ describe('Stage 1 thinking output budget', () => {
       config: { responseMimeType: 'application/json' },
     });
     expect(bodies[0].reasoning_effort).toBe('high');
-    expect(bodies[0].max_tokens).toBe(16_384);
+    expect(bodies[0].max_tokens).toBe(32_768);
     const shapeLine = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .find((line) => line.includes('[seat-shape]'));
-    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=16384');
+    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=32768');
   });
 
   it('gives a1 Groq and OpenRouter fallbacks the 4,096 JSON visible cap and 16k thinking wire floor', () => {

@@ -3,6 +3,7 @@ import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { getModelOutputProfile, getProviderProfile, getSeatOutputTokenCap, resolveSeatProfile } from './profiles/registry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getSignalDeadlineAt } from '../utils/abort.ts';
 
 export const OPENROUTER_REASONING_TIMEOUT_MS = getProviderProfile('openrouter').requestPolicy.reasoningTimeoutMs!;
 
@@ -45,10 +46,15 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const seatMaxTokens = seatProfile.seatOutput.seatCapTokens;
         const isProbe = isOutputProbeRole(options.role);
         const requestedTimeoutMs = options.timeoutMs || options.config?.timeoutMs || seatProfile.requestPolicy.defaultTimeoutMs;
-        // Reasoning calls get at least the profile reasoning timeout; probes and explicitly disabled reasoning keep the caller timeout.
-        const timeoutMs = !isProbe && !reasoningDisabled
+        // Role-specific reasoning timeout (360s a1, 300s a2, 180s critic/manager),
+        // clipped to the remaining seat window. Probes and disabled reasoning keep the caller timeout.
+        const baseTimeoutMs = !isProbe && !reasoningDisabled
             ? Math.max(requestedTimeoutMs, seatProfile.requestPolicy.reasoningTimeoutMs!)
             : requestedTimeoutMs;
+        const runDeadlineAt = getSignalDeadlineAt(options.signal);
+        const timeoutMs = runDeadlineAt !== undefined
+            ? Math.max(1, Math.min(baseTimeoutMs, Math.floor(runDeadlineAt - Date.now())))
+            : baseTimeoutMs;
         let maxTokens: number;
         let thinkingTokens = 0;
         if (isProbe) {

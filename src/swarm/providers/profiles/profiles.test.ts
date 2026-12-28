@@ -11,6 +11,7 @@ import {
   getProviderProfile,
   getProviderRequestPolicy,
   getSeatOutputTokenCap,
+  getModelTokensPerMinute,
   resolveSeatProfile,
 } from './registry.ts';
 import type { ProviderProfile, ProviderProfileId } from './types.ts';
@@ -109,7 +110,6 @@ describe('per-provider profiles', () => {
     expect(nvidia.ultraMinTimeoutMs).toBe(60_000);
     expect(nvidia.ultraMaxTimeoutMs).toBe(90_000);
     expect(nvidia.criticMaxTimeoutMs).toBe(150_000);
-    expect(nvidia.superFallbackTimeoutMs).toBe(45_000);
     expect(nvidia.defaultNonSlowTimeoutMs).toBe(25_000);
     expect(nvidia.cleanupReserveMs).toBe(2_000);
     expect(nvidia.seatOverheadMs).toBe(18_000);
@@ -146,11 +146,24 @@ describe('per-provider profiles', () => {
   });
 
   it('applies precedence: provider base -> model -> role -> role+model', () => {
-    // Provider base -> model entry.
-    expect(getModelCapabilities('groq').requestsPerDay).toBe(1_000);
+    // Provider base -> model entry. Groq quotas are per model, not provider-wide.
+    expect(getProviderProfile('groq').capabilities.quotaScope).toBe('model');
+    expect(getProviderProfile('gemini').capabilities.quotaScope).toBe('model');
+    expect(getModelCapabilities('groq').requestsPerDay).toBe(100);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').requestsPerMinute).toBe(10);
     expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').requestsPerDay).toBe(100);
-    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').tokensPerMinute).toBe(7_000);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').tokensPerMinute).toBe(8_000);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').tokensPerDay).toBe(200_000);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').effectiveTpm).toBe(7_000);
+    expect(getModelTokensPerMinute('groq', 'openai/gpt-oss-120b')).toBe(7_000);
+    expect(getModelCapabilities('groq', 'qwen/qwen3.8-27b').requestsPerDay).toBe(100);
     expect(getModelCapabilities('groq', 'llama-3.3-70b-versatile').tokensPerMinute).toBe(12_000);
+    expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').requestsPerMinute).toBe(15);
+    expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').requestsPerDay).toBe(500);
+    expect(getModelCapabilities('gemini', 'gemini-3.8-flash').requestsPerMinute).toBe(5);
+    expect(getModelCapabilities('gemini', 'gemini-3.8-flash').requestsPerDay).toBe(20);
+    expect(getModelCapabilities('gemini', 'gemini-4-hydrogen').requestsPerMinute).toBe(5);
+    expect(getModelCapabilities('gemini', 'gemini-4-hydrogen').requestsPerDay).toBe(20);
     expect(getModelOutputProfile('gemini', 'gemini-3.8-flash')).toEqual({
       realMaxOutputTokens: 65_536,
       reasoningReserveTokens: 4_096,
@@ -161,6 +174,13 @@ describe('per-provider profiles', () => {
     expect(resolveSeatProfile('gemini', 'gemini-3.8-flash', { seat: 'a1', role: 'Quant Proposer' }).retry.timeoutRetry).toBe(false);
     expect(resolveSeatProfile('gemini', 'gemini-3.8-flash', { seat: 'a2', role: 'Market Proposer' }).retry.timeoutRetry).toBe(false);
     expect(resolveSeatProfile('gemini', 'gemini-3.8-flash', { seat: 'critic', role: 'Risk Critic' }).retry.timeoutRetry).toBe(true);
+
+    // OpenRouter role-specific reasoning timeouts.
+    expect(getProviderRequestPolicy('openrouter').reasoningTimeoutMs).toBe(120_000);
+    expect(resolveSeatProfile('openrouter', 'openrouter/free', { seat: 'a1', role: 'Quant Proposer' }).requestPolicy.reasoningTimeoutMs).toBe(360_000);
+    expect(resolveSeatProfile('openrouter', 'openrouter/free', { seat: 'a2', role: 'Market Proposer' }).requestPolicy.reasoningTimeoutMs).toBe(300_000);
+    expect(resolveSeatProfile('openrouter', 'openrouter/free', { seat: 'critic', role: 'Risk Critic' }).requestPolicy.reasoningTimeoutMs).toBe(180_000);
+    expect(resolveSeatProfile('openrouter', 'openrouter/free', { seat: 'manager', role: 'Manager Node' }).requestPolicy.reasoningTimeoutMs).toBe(180_000);
 
     // Provider base -> role patch -> role+model patch (NVIDIA quant + lightning).
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b').retry.timeoutRetry).toBe(true);
@@ -192,5 +212,64 @@ describe('per-provider profiles', () => {
       timeZone: 'UTC',
       description: 'midnight UTC',
     });
+  });
+
+  it('keeps the approved corrected values per provider', () => {
+    // Gemini.
+    expect(getProviderProfile('gemini').streaming.firstChunkTimeoutMs).toBe(120_000);
+    expect(getModelCapabilities('gemini').concurrency).toBe(1);
+    expect(getModelCapabilities('gemini', 'gemini-3.8-flash').maxPromptChars).toBe(32_000);
+    expect(getModelCapabilities('gemini', 'gemini-3.8-flash').maxInputTokens).toBe(8_000);
+    expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').requestsPerMinute).toBe(15);
+    expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').requestsPerDay).toBe(500);
+
+    // Groq.
+    expect(getProviderProfile('groq').streaming.firstChunkTimeoutMs).toBe(20_000);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').maxPromptChars).toBe(8_000);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-120b').seatInputTokens).toBe(2_350);
+    expect(getModelCapabilities('groq', 'openai/gpt-oss-20b').seatInputTokens).toBe(2_350);
+    expect(getProviderProfile('groq').seatOutput.outputCapTokens).toBe(4_608);
+
+    // NVIDIA.
+    expect(getProviderProfile('nvidia').streaming.firstChunkTimeoutMs).toBe(120_000);
+    expect(getModelOutputProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b').realMaxOutputTokens).toBe(32_768);
+    expect(getModelCapabilities('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b').contextSize).toBe(262_144);
+    expect(getModelCapabilities('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b').contextSize).toBe(1_048_576);
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'a1', 'Quant Proposer')).toBe(32_768);
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'a2', 'Market Proposer')).toBe(16_000);
+    expect(getProviderProfile('nvidia').capabilities.requestsPerDay).toBe(1_000);
+
+    // OpenRouter.
+    expect(getProviderProfile('openrouter').streaming.firstChunkTimeoutMs).toBe(120_000);
+    for (const freeModel of [
+      'nvidia/nemotron-3.5-lightning:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+    ]) {
+      expect(getModelCapabilities('openrouter', freeModel).contextSize).toBe(1_000_000);
+      expect(getModelCapabilities('openrouter', freeModel).maxPromptChars).toBe(28_000);
+      expect(getModelCapabilities('openrouter', freeModel).maxInputTokens).toBe(7_000);
+    }
+    expect(getModelCapabilities('openrouter', 'some-unknown/free').maxPromptChars).toBe(22_000);
+    expect(getModelCapabilities('openrouter', 'some-unknown/free').maxInputTokens).toBe(6_000);
+
+    // Cohere.
+    expect(getProviderProfile('cohere').streaming.firstChunkTimeoutMs).toBe(30_000);
+    expect(getModelCapabilities('cohere', 'command-a-03-2025').requestsPerMonth).toBe(1_000);
+    expect(getModelCapabilities('cohere', 'command-a-03-2025').requestsPerDay).toBeUndefined();
+    expect(getModelCapabilities('cohere', 'command-a-plus-05-2026').contextSize).toBe(128_000);
+
+    // Cloudflare.
+    expect(getProviderProfile('cloudflare').streaming.firstChunkTimeoutMs).toBe(30_000);
+    expect(getModelCapabilities('cloudflare', '@cf/qwen/qwen3.8-27b').contextSize).toBe(262_144);
+    expect(getModelCapabilities('cloudflare', '@cf/openai/gpt-oss-120b').contextSize).toBe(128_000);
+    expect(getModelCapabilities('cloudflare', '@cf/openai/gpt-oss-20b').contextSize).toBe(128_000);
+    expect(getModelCapabilities('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast').contextSize).toBe(24_000);
+    expect(getModelCapabilities('cloudflare', 'some-unknown-model').contextSize).toBe(131_072);
+
+    // Chunk-idle stays 15s for every hosted provider.
+    for (const provider of HOSTED_PROVIDER_IDS) {
+      expect(getProviderProfile(provider).streaming.chunkIdleTimeoutMs).toBe(15_000);
+    }
   });
 });

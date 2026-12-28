@@ -166,7 +166,7 @@ STRICT CONVENTIONS:
 
 /**
  * Judgment v2 manager contract (JUDGMENT_SCHEMA_V2). Code derives probabilities, fair lines and EV.
- * Keep it no longer than JUDGE_MANAGER_INSTRUCTION (Groq 7000 TPM limiter in morningCacheBypass).
+ * Keep it no longer than JUDGE_MANAGER_INSTRUCTION (Groq 7,000 TPM floor limiter in morningCacheBypass).
  */
 export const JUDGE_MANAGER_INSTRUCTION_V2 = `You are the Morning Swarm Judge (GodView Compiler) for DuelOdds.
 Synthesize the debate into a score projection. Code computes probabilities, fair lines and EV.

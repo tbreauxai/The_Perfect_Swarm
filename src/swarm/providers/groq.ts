@@ -10,21 +10,21 @@ const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 
 /**
  * PS2 Groq budget modes (passed explicitly by callers via config.groqMode):
- * - 'chat':    prompt capped at 18,000 chars; max_tokens = min(real model max, 7000 - ceil(promptChars/4)).
- * - scorecard (chat + config.maxTokensCap): max_tokens = min(caller cap + reasoning reserve, real max, 7000 - prompt tokens).
- * - 'morning': prompt capped at 6,000 chars + the same 7,000 TPM remainder bound.
- * The 7,000-token TPM remainder is a real provider limit, never an invented low cap.
+ * - 'chat':    prompt capped at 18,000 chars; max_tokens = min(real model max, 4,608, 7,000 - ceil(promptChars/4)).
+ * - scorecard (chat + config.maxTokensCap): max_tokens = min(caller cap + reasoning reserve, real max, 4,608, 7,000 - prompt tokens).
+ * - 'morning': prompt capped at 6,000 chars + the same 7,000 TPM floor remainder bound.
+ * The 7,000-token TPM remainder is our tested safety floor (published free tier is 8,000 TPM), never an invented low cap.
  */
 export type GroqMode = 'chat' | 'morning';
 export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars!;
 export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars!;
 export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget!;
-/** Groq per-call output ceiling from the plan: min(4,608, 7,000 - T_prompt). */
+/** Groq per-call output ceiling from the plan: min(4,608, 7,000 TPM floor - T_prompt). */
 export const GROQ_OUTPUT_CAP_TOKENS = getProviderProfile('groq').seatOutput.outputCapTokens!;
 /** Below this many viable output tokens a Groq call is skipped with LimiterSkipError. */
 export const GROQ_MIN_VIABLE_OUTPUT_TOKENS = getProviderProfile('groq').seatOutput.minViableOutputTokens!;
 
-/** Chat mode: min(real model max, 4608, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
+/** Chat mode: min(real model max, 4608, 7,000 TPM floor - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
 export function computeGroqChatMaxTokens(promptChars: number, modelName?: string): number {
     const realMax = getModelOutputProfile('groq', modelName || 'openai/gpt-oss-120b').realMaxOutputTokens;
     const remainder = GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4);
@@ -33,8 +33,8 @@ export function computeGroqChatMaxTokens(promptChars: number, modelName?: string
 
 /**
  * Explicit scorecard cap path (only when a caller still sets a cap):
- * min(cap, real model max, 7000 - ceil(promptChars/4)).
- * Prunes input history only when the 7,000 TPM remainder is already exhausted.
+ * min(cap, real model max, 4,608, 7,000 TPM floor - ceil(promptChars/4)).
+ * Prunes input history only when the 7,000 TPM floor remainder is already exhausted.
  */
 export function computeGroqScorecardMaxTokens(
     cap: number,
@@ -139,7 +139,7 @@ export class GroqAdapter implements ProviderAdapter {
         if (mode === 'chat') {
             maxTokens = computeGroqChatMaxTokens(totalPromptLength, options.modelName);
             if (maxTokens < 1) {
-                // Free TPM only when the real 7,000-token remainder is exhausted.
+                // Free TPM only when the tested 7,000-token floor remainder is exhausted.
                 const pruned = pruneInputHistory(promptText);
                 if (pruned.length < promptText.length) {
                     promptText = pruned;

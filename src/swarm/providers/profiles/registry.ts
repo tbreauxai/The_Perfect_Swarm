@@ -100,6 +100,7 @@ export function normalizeProfileModel(provider?: string, model?: string): string
   const p = normalizeProfileProvider(provider);
   let m = String(model ?? '').trim().toLowerCase();
   if (p && m.startsWith(`${p}/`)) m = m.slice(p.length + 1);
+  if (p === 'cloudflare' && m.startsWith('@cf/')) m = m.slice(4);
   return m;
 }
 
@@ -303,10 +304,10 @@ export function applyReasoningOutputReserve(
 }
 
 /** Time-derived wire-cap floor for shared-counter streaming seats. */
-export function getTimeDerivedWireCapFloor(provider?: string, model?: string): number {
+export function getTimeDerivedWireCapFloor(provider?: string, model?: string, role?: string, seat?: string): number {
   const providerKey = normalizeProfileProvider(provider);
   if (!providerKey) return 0;
-  const resolved = resolveSeatProfile(providerKey, model);
+  const resolved = resolveSeatProfile(providerKey, model, { role, seat });
   const match = resolved.seatOutput.timeDerivedWireCaps.find((entry) => entry.match.test(resolved.model));
   return match ? match.tokens : 0;
 }
@@ -406,6 +407,22 @@ export function nextProviderDailyReset(provider: string, nowMs: number): number 
   return zonedMidnightUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), timeZone);
 }
 
+/** Start of the provider's current quota month in epoch ms. */
+export function providerMonthStart(provider: string, nowMs: number): number {
+  const { timeZone } = getProviderDailyResetBoundary(provider);
+  const p = zonedParts(nowMs, timeZone);
+  return zonedMidnightUtc(p.year, p.month, 1, timeZone);
+}
+
+/** Next provider-specific monthly reset instant in epoch ms. */
+export function nextProviderMonthlyReset(provider: string, nowMs: number): number {
+  const { timeZone } = getProviderDailyResetBoundary(provider);
+  const p = zonedParts(nowMs, timeZone);
+  const year = p.month === 12 ? p.year + 1 : p.year;
+  const month = p.month === 12 ? 1 : p.month + 1;
+  return zonedMidnightUtc(year, month, 1, timeZone);
+}
+
 /** Provider defaults as managed limiter configs. */
 export function buildProviderLimits(): Record<
   string,
@@ -415,6 +432,7 @@ export function buildProviderLimits(): Record<
     tokensPerMinute?: number;
     requestsPerMinute?: number;
     requestsPerDay?: number;
+    requestsPerMonth?: number;
     maxInputTokens?: number;
   }
 > {
@@ -426,17 +444,20 @@ export function buildProviderLimits(): Record<
       tokensPerMinute?: number;
       requestsPerMinute?: number;
       requestsPerDay?: number;
+      requestsPerMonth?: number;
       maxInputTokens?: number;
     }
   > = {};
   for (const provider of HOSTED_PROVIDER_IDS) {
     const caps = getModelCapabilities(provider);
+    const tokensPerMinute = caps.effectiveTpm ?? caps.tokensPerMinute;
     out[provider] = {
       concurrency: caps.concurrency,
       minSpacingMs: caps.minSpacingMs,
-      ...(caps.tokensPerMinute !== undefined ? { tokensPerMinute: caps.tokensPerMinute } : {}),
+      ...(tokensPerMinute !== undefined ? { tokensPerMinute } : {}),
       ...(caps.requestsPerMinute !== undefined ? { requestsPerMinute: caps.requestsPerMinute } : {}),
       ...(caps.requestsPerDay !== undefined ? { requestsPerDay: caps.requestsPerDay } : {}),
+      ...(caps.requestsPerMonth !== undefined ? { requestsPerMonth: caps.requestsPerMonth } : {}),
       maxInputTokens: caps.maxInputTokens,
     };
   }
@@ -445,11 +466,17 @@ export function buildProviderLimits(): Record<
 
 /** Legacy Groq published model TPM map, derived from the Groq profile. */
 export function getGroqModelTpmLimits(): Record<string, number> {
-  return { ...(getProviderProfile('groq').publishedModelTokensPerMinute ?? {}) };
+  const out: Record<string, number> = {};
+  for (const [model, caps] of Object.entries(getProviderProfile('groq').modelOverrides)) {
+    if (typeof caps.tokensPerMinute === 'number') out[model] = caps.tokensPerMinute;
+  }
+  return out;
 }
 
+/** Enforced TPM for a provider/model (the tested floor when the profile sets one). */
 export function getModelTokensPerMinute(provider?: string, model?: string): number | undefined {
-  return getModelCapabilities(provider, model).tokensPerMinute;
+  const caps = getModelCapabilities(provider, model);
+  return caps.effectiveTpm ?? caps.tokensPerMinute;
 }
 
 /** Page-aware seat call timeout from profile capability fields. */

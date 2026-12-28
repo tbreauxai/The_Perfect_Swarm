@@ -51,9 +51,9 @@ const pageComposer = (page: { headersText: string; dossierText: string; index: n
 
 describe('promptFitPolicy budgets and single prompt fit', () => {
   it('keeps seatBudget and assertPromptFits behavior', () => {
-    expect(seatBudget('groq').maxPromptChars).toBe(5600);
-    expect(() => assertPromptFits('groq', { prompt: 'A'.repeat(5700) }, { isTest: true })).toThrow(
-      /Prompt exceeds groq budget: 5700 chars > 5600 max/
+    expect(seatBudget('groq').maxPromptChars).toBe(8000);
+    expect(() => assertPromptFits('groq', { prompt: 'A'.repeat(8100) }, { isTest: true })).toThrow(
+      /Prompt exceeds groq budget: 8100 chars > 8000 max/
     );
     const trimmed = assertPromptFits(
       'groq',
@@ -61,7 +61,7 @@ describe('promptFitPolicy budgets and single prompt fit', () => {
       { isTest: false }
     );
     expect(trimmed).toContain('keep');
-    expect(trimmed.length).toBeLessThanOrEqual(5600);
+    expect(trimmed.length).toBeLessThanOrEqual(8000);
   });
 
   it('uses one prompt fit predicate with optional caller reserve', () => {
@@ -210,7 +210,7 @@ describe('promptFitPolicy fitSeatContent direct coverage', () => {
 
     const withLowPriority = fitSeatContent({
       ...fixtureBase,
-      prompt: `Task: analyze\n\n${lessonText}\n\nSlate: ${'S'.repeat(7000)}`,
+      prompt: `Task: analyze\n\n${lessonText}\n\nSlate: ${'s'.repeat(9000)}`,
     });
     expect(withLowPriority.fits).toBe(true);
     expect(withLowPriority.fit.strategy).toBe('trimmed');

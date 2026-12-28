@@ -59,12 +59,20 @@ export interface ProviderCapabilities {
   /** True when the model accepts a JSON schema response format. */
   jsonSchema: boolean;
   supportsStrictJsonSchema: boolean;
-  /** Provider limiter: requests/tokens per minute. */
+  /** Published provider/model tokens per minute. */
   tokensPerMinute?: number;
+  /** Our tested TPM safety floor; the limiter uses this when present. */
+  effectiveTpm?: number;
+  /** Published provider/model tokens per day. */
+  tokensPerDay?: number;
   /** Pre-call request cap per minute. */
   requestsPerMinute?: number;
   /** Pre-call request cap per provider day. */
   requestsPerDay?: number;
+  /** Pre-call request cap per provider month (used where the quota is monthly). */
+  requestsPerMonth?: number;
+  /** Quota counter scope; providers with per-model quotas set 'model'. */
+  quotaScope?: 'provider' | 'model';
   concurrency: number;
   minSpacingMs: number;
   /** True for real providers that have limiter/TPM tracking. */
@@ -122,7 +130,6 @@ export interface NvidiaRequestPolicy extends BaseRequestPolicy {
   ultraMinTimeoutMs: number;
   ultraMaxTimeoutMs: number;
   criticMaxTimeoutMs: number;
-  superFallbackTimeoutMs: number;
   defaultNonSlowTimeoutMs: number;
   cleanupReserveMs: number;
   seatOverheadMs: number;
@@ -146,7 +153,6 @@ export interface ProviderRequestPolicy extends BaseRequestPolicy {
   ultraMinTimeoutMs?: number;
   ultraMaxTimeoutMs?: number;
   criticMaxTimeoutMs?: number;
-  superFallbackTimeoutMs?: number;
   defaultNonSlowTimeoutMs?: number;
   cleanupReserveMs?: number;
   seatOverheadMs?: number;
@@ -256,8 +262,6 @@ export interface ProviderProfile<P extends ProviderRequestPolicy = ProviderReque
   modelOverrides: Readonly<Record<string, Partial<ProviderCapabilities>>>;
   /** Ordered model output rules; the first match wins. */
   modelOutputProfiles: ReadonlyArray<ModelOutputRule>;
-  /** Published model TPM values (Groq only). */
-  publishedModelTokensPerMinute?: Readonly<Record<string, number>>;
   requestPolicy: P;
   streaming: ProviderStreamingPolicy;
   retry: ProviderRetryPolicy;

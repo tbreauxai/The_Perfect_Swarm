@@ -116,9 +116,9 @@ export interface SeatThinkingContext {
 
 /**
  * Per-seat default thinking level. a2 Market Proposer on NVIDIA super-vl needs
- * high thinking (21,504 reserve, 22,816 wire cap at 800 visible); a1 Quant
+ * high thinking (21,504 reserve, 24,576 wire cap at 800 visible); a1 Quant
  * Proposer on the NVIDIA lightning fallback also needs high thinking
- * (14,336 reserve on its 4,096 base, 15,648 wire cap at 800 visible). All other
+ * (14,336 reserve on its 4,096 base, 32,768 seat cap at 800 visible). All other
  * unconfigured seats stay at medium. An explicit configured level always wins.
  */
 export function resolveSeatThinkingLevel(input?: unknown, context: SeatThinkingContext = {}): ThinkingLevel {
@@ -210,7 +210,7 @@ export function getSeatOutputCap(
     ? PROPOSER_THINKING_WIRE_CAP_FLOOR
     : 0;
   const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
-    ? Math.max(getTimeDerivedWireCapFloor(rawProvider, normModel), proposerThinkingFloor)
+    ? Math.max(getTimeDerivedWireCapFloor(rawProvider, normModel, role, id), proposerThinkingFloor)
     : 0;
   const practicalCeiling = Math.max(practicalMaxOutputTokens, proposerThinkingFloor);
   const bounded = Math.min(

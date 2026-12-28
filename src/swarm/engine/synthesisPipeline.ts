@@ -2070,7 +2070,7 @@ export async function executeManagerSynthesis(
             responseMimeType: "application/json",
             zodSchema,
             bypassCache,
-            // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(2000, 7000 - ceil(chars/4)),
+            // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(4,608, 7,000 TPM floor - ceil(chars/4)),
             // < 800 => skip to the next fallback), so its debate transcript isn't cut at the 6k legacy cap.
             groqMode: 'chat',
             ...variantParams
