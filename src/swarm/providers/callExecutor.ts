@@ -311,24 +311,32 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   );
 
   const badOutput = isBadOutputError(error);
-  const maxTokens = Boolean(
+  const truncatedReasonSignal = Boolean(
     err?.reason === 'max_tokens' ||
-    /\[PARSE_FAILED:max_tokens\]/i.test(message) ||
-    /\[MAX_TOKENS\]/i.test(message) ||
+    err?.reason === 'incomplete_stream' ||
+    /\[PARSE_FAILED:(?:max_tokens|incomplete_stream)\]|\[MAX_TOKENS\]|MAX_TOKENS/i.test(message) ||
     /^MAX_TOKENS$/i.test(String(err?.finishReason || ''))
   );
+  const truncatedOutput = Boolean(
+    truncatedReasonSignal ||
+    err?.truncatedJson === true ||
+    /truncat(?:ed|ion)/i.test(message)
+  );
+  // Parser-level truncated JSON is retried as truncated_json; only an explicit
+  // max-token/stream truncation signal is a seat model cap failure.
+  const maxTokens = truncatedReasonSignal;
   const reasoningExhausted = Boolean(
     err?.reason === 'reasoning_exhausted' ||
     err?.emptyAtLength === true ||
     /\[EMPTY_REASONING\]/i.test(message)
   );
   const emptyCompletion = !reasoningExhausted && /EMPTY_COMPLETION/i.test(message);
-  const parseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens)\]/i.test(message);
-  const truncatedJson = !emptyCompletion && parseFailure && (
+  const parseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens|incomplete_stream)\]/i.test(message);
+  const truncatedJson = !emptyCompletion && (truncatedOutput || (parseFailure && (
     Boolean(err?.truncatedJson) ||
     err?.reason === 'max_tokens' ||
     /\[PARSE_FAILED:max_tokens\]/i.test(message)
-  );
+  )));
 
   const fit = err?.name === 'SeatContentFitError' || lower.includes('seat_content_unfit_for_model');
   const limiterSkip = message.includes('[LIMITER_SKIP]');
@@ -347,9 +355,9 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
     : assessProviderCapacityFailure(provider, error);
   const rateLimit429 = Boolean(!badOutput && !timeout && !fit && !limiterSkip && (status === 429 || /RATE_LIMIT_429|\b429\b|RESOURCE_EXHAUSTED|quota/i.test(message)));
   const rateLimit = Boolean(rateLimit429 || capacityAssessment.kind === 'rate_limit');
-  // A 429 or quota/rate-limit error is never a response-format rejection.
+  // A 429, quota/rate-limit, or truncated output is never a response-format rejection.
   const formatRejection = Boolean(
-    !badOutput && !rateLimit && status !== 429 && (
+    !badOutput && !truncatedOutput && !maxTokens && !rateLimit && status !== 429 && (
       err?.formatRejection === true ||
       (status === 400 && (Boolean(context.isJson) || /response_format|responsemimetype|json_schema|responseformat/i.test(message)) &&
         /response_format|responsemimetype|json_schema|responseformat|unsupported parameter|invalid_argument.*(?:format|schema)|(?:format|schema).*(?:reject|unsupported|not supported)/i.test(message))
@@ -366,7 +374,7 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   const transient = transientSignal;
 
   const fatal = Boolean(
-    !badOutput && !timeout && !aborted &&
+    !badOutput && !truncatedOutput && !maxTokens && !timeout && !aborted &&
     (billingOrAuth ||
       status === 400 || status === 401 || status === 402 || status === 403 || status === 404 ||
       /model_decommissioned|api key not valid|invalid api key|not found|does not exist|unsupported model/i.test(message))

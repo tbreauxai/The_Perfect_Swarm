@@ -1052,23 +1052,18 @@ export interface SeatChainProviderRef {
   modelName?: string;
 }
 
-/** Smallest char and token limits across every provider a seat page may try. */
+/**
+ * Fit bounds for the primary seat profile. A smaller fallback only constrains
+ * the pages it actually serves; it must never shrink the primary's page plan.
+ */
 export function resolveSeatChainFitBounds(
   providers: SeatChainProviderRef[],
   kind: SeatFitKind,
 ): SeatFitBounds | undefined {
-  const list = (providers || [])
-    .filter((item) => item && String(item.provider || '').trim())
-    .map((item) => getSeatFitBounds(item.provider, item.model ?? item.modelName, kind));
-  if (list.length === 0) return undefined;
-  const maxPromptChars = Math.min(...list.map((item) => item.maxPromptChars));
-  const tokenCaps = list
-    .map((item) => item.maxInputTokens)
-    .filter((value): value is number => typeof value === 'number' && value > 0);
-  return {
-    maxPromptChars,
-    ...(tokenCaps.length > 0 ? { maxInputTokens: Math.min(...tokenCaps) } : {}),
-  };
+  const primary = (providers || [])
+    .find((item) => item && String(item.provider || '').trim());
+  if (!primary) return undefined;
+  return getSeatFitBounds(primary.provider, primary.model ?? primary.modelName, kind);
 }
 
 export interface PromptFitCheckInput {
@@ -1440,9 +1435,11 @@ function fitRequiredBlockPages(params: {
 export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult {
   const capabilities = getModelCapabilities(input.provider, input.model);
   const bounds = input.bounds
-    || (input.providers && input.providers.length > 0
-      ? resolveSeatChainFitBounds(input.providers, input.kind)
-      : undefined)
+    || (String(input.provider || '').trim()
+      ? getSeatFitBounds(input.provider, input.model, input.kind)
+      : (input.providers && input.providers.length > 0
+        ? resolveSeatChainFitBounds(input.providers, input.kind)
+        : undefined))
     || getSeatFitBounds(input.provider, input.model, input.kind);
   const requestSystemInstruction = input.systemInstruction || '';
   const requestPrompt = input.prompt || '';

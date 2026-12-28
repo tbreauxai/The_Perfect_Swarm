@@ -1,3 +1,27 @@
+# Paging Fit + Failover Schema Fixes (B1, B5) (2026-12-28)
+
+Branch: `fix/paging-fit-failover-schema` from merged main `00e45703` (#523). No change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking levels, provider profile values, schema, migrations, Qdrant, deploy, or merge.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Audited B1: `resolveSeatChainFitBounds` took the smallest provider in the chain, so a Groq 5,600/8,000-char fallback shrank 128k/1M primary pages and crashed an 8,965+ char task with no valid page plan.
+- [x] Audited B5: failover sent the primary response schema and limits to every fallback (Groq `maxLength`/`maxItems` hit Cohere), Gemini truncation was read as a format 400, and a bare Manager JSON array failed validation.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] B1: `resolveSeatChainFitBounds` now returns the primary provider's own bounds; `fitSeatContent` prefers the target provider's own bounds and uses the chain only when no provider is given. A smaller fallback constrains only pages it serves (backup refit uses its own bounds).
+- [x] B5 schema/prompt: `AgentRunConfig.responseJsonSchemaForProvider` builds the scorecard schema per target provider on failover, and the critic repair prompt omits limits when the fallback does not support them. Cohere adapter recursively strips `maxLength`/`maxItems` as defense in depth.
+- [x] B5 Gemini: truncation is classified before format rejection (own `max_tokens`/`incomplete_stream` reason, retry/failover, not format/fatal); only a real status 400 with format wording is a format error. `classifyCallFailure` maps truncated output to `max_tokens`.
+- [x] B5 Manager: `wrapBareManagerArrayReply` wraps a bare JSON array `[...]` as `{ui_title, picks, components}` before validation in guards, malformed checks, and strict Agent parse.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Regressions: large primary + Groq fallback with >8,965-char task valid page plan; genuinely small primary fits pages; scorecard schema per failover target (Groq limits kept, Cohere stripped); Cohere schema strip; Gemini truncation 400 -> `max_tokens`; bare Manager array wrapped; callExecutor truncation classification. Shadow paging tests updated to primary-profile semantics.
+- [x] `npm run lint` exit 0; focused suites 156/156 and 137/137 pass. Full unit 3,413 pass / 65 fail; remaining 42 failing files reproduce on baseline `00e45703` (details in `walkthrough.md`).
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`; preserved existing sections including Piece 4.
+- [ ] Not done: merge, deploy, schema/migration, Qdrant writes, out-of-scope behavior changes.
+
+---
+
 # Shadow Funnel Acceptance + Veto Hard Fail (2026-12-28)
 
 Branch: `fix/shadow-funnel-veto-hard-fail` from main `09f55d52` (#522). No roster, thinking-level, provider-profile, shortlist-filter, schema, migration, Qdrant, deploy, or merge change.

@@ -8,6 +8,7 @@ import {
   fitSeatContent,
   getSeatFitBounds,
   planFullSlatePages,
+  resolveSeatChainFitBounds,
   promptFitsBounds,
   resolveManagerPromptCeiling,
   selectCriticPagePlan,
@@ -229,6 +230,83 @@ describe('promptFitPolicy fitSeatContent direct coverage', () => {
     expect(result.fits).toBe(false);
     expect(result.fit.strategy).toBe('unfit');
     expect(result.unfitReason).toContain('content_unfit_for_model');
+  });
+
+  it('keeps a valid page plan on a large primary with a small Groq fallback and a task over 8,965 chars', () => {
+    const fixture = buildSlate(4);
+    const headers = parseGameHeaders(fixture.board);
+    const entries = fixture.entries.map((entry) => ({
+      ...entry,
+      fundamentals: `${entry.fundamentals} ${'detail '.repeat(1400)}`,
+    }));
+    const task = `Task: analyze this full slate. ${'t'.repeat(9100)}`;
+    const providers = [
+      { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+      { provider: 'groq', model: 'openai/gpt-oss-120b' },
+    ];
+    expect(task.length).toBeGreaterThan(8965);
+    const primaryBounds = getSeatFitBounds('gemini', 'gemini-3.5-flash-lite', 'analyst');
+    expect(primaryBounds.maxPromptChars).toBeGreaterThan(getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst').maxPromptChars);
+    expect(resolveSeatChainFitBounds(providers, 'analyst')?.maxPromptChars).toBe(primaryBounds.maxPromptChars);
+    const result = fitSeatContent({
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      kind: 'analyst',
+      providers,
+      systemInstruction: 'rules',
+      prompt: 'x'.repeat(35_000),
+      paging: {
+        headers,
+        entries,
+        pagedSystemInstruction: 'rules ',
+        maxGamesPerPage: 10,
+        composePrompt: (page) => `${task}\nPart ${page.index + 1}/${page.total}\n${page.headersText}\n${page.dossierText}`,
+      },
+    });
+    expect(result.fits).toBe(true);
+    expect(result.fit.strategy).toBe('paged');
+    expect(result.pages.length).toBeGreaterThanOrEqual(1);
+    expect(result.pages.flatMap((page) => page.eventIds)).toEqual(fixture.eventIds);
+    for (const page of result.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, primaryBounds)).toBe(true);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(primaryBounds.maxPromptChars);
+      expect(page.prompt).toContain(task);
+      expect(page.systemInstruction.length + page.prompt.length).toBeGreaterThan(getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst').maxPromptChars);
+    }
+  });
+
+  it('still fits pages to a genuinely small primary profile', () => {
+    const fixture = buildSlate(4);
+    const headers = parseGameHeaders(fixture.board);
+    const providers = [
+      { provider: 'groq', model: 'openai/gpt-oss-120b' },
+      { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+    ];
+    const primaryBounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    expect(resolveSeatChainFitBounds(providers, 'analyst')?.maxPromptChars).toBe(primaryBounds.maxPromptChars);
+    const result = fitSeatContent({
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      kind: 'analyst',
+      providers,
+      systemInstruction: 'rules',
+      prompt: 'x'.repeat(20_000),
+      paging: {
+        headers,
+        entries: fixture.entries,
+        pagedSystemInstruction: 'rules ',
+        maxGamesPerPage: 10,
+        composePrompt: (page) => `Part ${page.index + 1}/${page.total}\n${page.headersText}\n${page.dossierText}`,
+      },
+    });
+    expect(result.fits).toBe(true);
+    expect(result.fit.strategy).toBe('paged');
+    expect(result.pages.length).toBeGreaterThanOrEqual(1);
+    expect(result.pages.flatMap((page) => page.eventIds)).toEqual(fixture.eventIds);
+    for (const page of result.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, primaryBounds)).toBe(true);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(primaryBounds.maxPromptChars);
+    }
   });
 });
 

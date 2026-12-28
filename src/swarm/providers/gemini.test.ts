@@ -170,6 +170,34 @@ describe('GeminiAdapter', () => {
         expect(result).toBe('{"fallback":"repaired_gemini"}');
     });
 
+    it('classifies a truncated Gemini response as max_tokens, not a format 400', async () => {
+        let callCount = 0;
+        const generateContentMock = vi.fn().mockImplementation(async () => {
+            callCount++;
+            const err: any = new Error('400 Gemini response truncated at MAX_TOKENS: incomplete JSON');
+            err.status = 400;
+            throw err;
+        });
+        const adapter = new GeminiAdapter();
+        let caught: any;
+        try {
+            await adapter.call({
+                modelName: 'gemini-2.5-flash',
+                prompt: 'Test prompt',
+                apiKey: 'fake-key',
+                aiClient: { models: { generateContent: generateContentMock } } as any,
+                config: { responseMimeType: 'application/json' }
+            });
+        } catch (err) {
+            caught = err;
+        }
+        expect(callCount).toBe(1);
+        expect(caught?.reason).toBe('max_tokens');
+        expect(caught?.parseFailed).toBe(true);
+        expect(caught?.truncatedJson).toBe(true);
+        expect(caught?.formatRejection).toBe(false);
+    });
+
     it('throws error when client cannot be initialized', async () => {
         const adapter = new GeminiAdapter();
         await expect(adapter.call({

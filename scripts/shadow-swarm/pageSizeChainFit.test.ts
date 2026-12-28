@@ -142,8 +142,8 @@ afterEach(() => {
   globalTokenBudgetManager.reset();
 });
 
-describe('page size against the smallest provider limit in the seat chain', () => {
-  it('splits a 4-game board with a 29,202-char naive page to fit the smallest chain limit', () => {
+describe('page size follows the primary profile, not a smaller fallback', () => {
+  it('keeps a 29,202-char 4-game board on the large primary with a Groq fallback in the chain', () => {
     // Base 4-game raw prompt is 14,269 chars; pad adds " | Form notes:" (14) + pad per game.
     const snapshot = adaptShadowSnapshot(makeRequest(3719, 1, SIGNALS));
     const role = 'Market Proposer';
@@ -166,11 +166,12 @@ describe('page size against the smallest provider limit in the seat chain', () =
       raw,
     });
     expect(fit.fits).toBe(true);
-    expect(fit.fit.pages).toBeGreaterThan(1);
-    const smallest = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    const primary = getSeatFitBounds('gemini', 'gemini-3.5-flash-lite', 'analyst');
+    expect(fit.bounds.maxPromptChars).toBe(primary.maxPromptChars);
     for (const page of fit.pages) {
-      expect(seatContentFits(page.systemInstruction, page.prompt, smallest)).toBe(true);
-      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(8000);
+      expect(seatContentFits(page.systemInstruction, page.prompt, primary)).toBe(true);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(primary.maxPromptChars);
+      expect(page.systemInstruction.length + page.prompt.length).toBeGreaterThan(8000);
     }
     const joined = fit.pages.map((page) => page.prompt).join('\n');
     for (const header of parseGameHeaders(snapshot.data, undefined)) {

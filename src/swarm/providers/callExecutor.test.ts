@@ -143,6 +143,12 @@ describe('callExecutor policy and failure classification', () => {
     expect(classifyCallFailure({ parseFailed: true, message: '[PARSE_FAILED:max_tokens] truncated' }, { provider: 'gemini' })).toMatchObject({
       kind: 'max_tokens', badOutput: true, maxTokens: true, parseFailure: true, truncatedJson: true
     });
+    expect(classifyCallFailure(
+      Object.assign(new Error('Gemini API Error (400): response truncated at MAX_TOKENS before JSON closed'), { status: 400 }),
+      { provider: 'gemini', isJson: true }
+    )).toMatchObject({
+      kind: 'max_tokens', maxTokens: true, truncatedJson: true, formatRejection: false, fatal: false, status: 400
+    });
     expect(classifyCallFailure(new Error('[EMPTY_COMPLETION] blank'), { provider: 'nvidia' })).toMatchObject({
       kind: 'empty_completion', badOutput: true, emptyCompletion: true, reasoningExhausted: false
     });

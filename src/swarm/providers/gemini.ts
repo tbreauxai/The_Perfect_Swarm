@@ -572,17 +572,31 @@ export class GeminiAdapter implements ProviderAdapter {
                     throw wrapped;
                 }
 
+                const isTruncationFailure =
+                    error?.reason === 'max_tokens' ||
+                    error?.reason === 'incomplete_stream' ||
+                    error?.truncatedJson === true ||
+                    (error?.parseFailed === true && /max_tokens|truncat/i.test(errStr)) ||
+                    /\[PARSE_FAILED:(?:max_tokens|incomplete_stream)\]|MAX_TOKENS|truncat(?:ed|ion)/i.test(errStr);
+                if (isTruncationFailure) {
+                    const wrapped: any = error instanceof Error ? error : new Error(errStr);
+                    wrapped.parseFailed = true;
+                    wrapped.truncatedJson = true;
+                    wrapped.reason = error?.reason === 'incomplete_stream' ? 'incomplete_stream' : 'max_tokens';
+                    wrapped.formatRejection = false;
+                    if (wrapped.finishReason === undefined && error?.finishReason !== undefined) wrapped.finishReason = error.finishReason;
+                    if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
+                    throw wrapped;
+                }
+
                 const isNonFormatHttpStatus =
                     errStatus === 401 || errStatus === 402 || errStatus === 403 || errStatus === 404 || errStatus === 429;
+                // Only a real HTTP 400 (or an explicit formatRejection flag) is a format error.
                 const isFormatRejection = isJson && !directive.removeFormat && !isNonFormatHttpStatus && (
                     error?.formatRejection === true ||
-                    errStatus === 400 ||
-                    errStr.includes('400') ||
-                    errStr.includes('INVALID_ARGUMENT') ||
-                    errStr.toLowerCase().includes('responsemimetype') ||
-                    errStr.toLowerCase().includes('format') ||
-                    errStr.toLowerCase().includes('schema') ||
-                    errStr.toLowerCase().includes('json')
+                    (errStatus === 400 && (
+                        /INVALID_ARGUMENT|responsemimetype|format|schema|json/i.test(errStr)
+                    ))
                 );
                 if (isFormatRejection) {
                     const wrapped: any = error instanceof Error ? error : new Error(errStr);

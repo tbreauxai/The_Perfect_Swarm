@@ -69,7 +69,7 @@ import {
 } from './seatChainPolicy.ts';
 import type { SeatPageAttemptBudgetLike } from './providers/callExecutor.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
-import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse, isUsableManagerOutput } from './parser.ts';
+import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse, isUsableManagerOutput, wrapBareManagerArrayReply } from './parser.ts';
 import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
@@ -1411,8 +1411,19 @@ export class Agent {
                         )
                     );
                     attemptEffectiveMaxTokens = effectiveMaxTokens;
+                    const responseSchemaForProvider = typeof (config as any)?.responseJsonSchemaForProvider === 'function'
+                        ? (config as any).responseJsonSchemaForProvider as (provider: string, model: string) => Record<string, any> | undefined
+                        : undefined;
+                    const { responseJsonSchemaForProvider: _discardSchemaBuilder, ...baseEffectiveConfig } = (config || {}) as any;
+                    const targetResponseJsonSchema = responseSchemaForProvider
+                        ? responseSchemaForProvider(String(currentTarget.provider), targetModel)
+                        : baseEffectiveConfig.responseJsonSchema;
+                    if (responseSchemaForProvider) {
+                        if (targetResponseJsonSchema !== undefined) baseEffectiveConfig.responseJsonSchema = targetResponseJsonSchema;
+                        else delete baseEffectiveConfig.responseJsonSchema;
+                    }
                     const effectiveConfig: AgentRunConfig = {
-                        ...config,
+                        ...baseEffectiveConfig,
                         maxTokens: effectiveMaxTokens,
                         ...({
                             __seatOutputCapApplied: true,
@@ -1743,7 +1754,10 @@ export class Agent {
                             if (isManagerSeat) {
                                 // L44: never repair malformed/quoted/truncated manager JSON or null-field shells.
                                 // Rejecting here triggers the normal retry/failover chain to a usable manager provider.
-                                const strictManagerJson = parseStrictJsonObject(textOutput);
+                                const wrappedManagerArray = wrapBareManagerArrayReply(textOutput);
+                                const strictManagerJson = wrappedManagerArray.wrapped
+                                    ? { ok: true, data: wrappedManagerArray.value as Record<string, any> }
+                                    : parseStrictJsonObject(textOutput);
                                 const managerError = !strictManagerJson.ok
                                     ? (strictManagerJson.error || 'invalid JSON')
                                     : (!isUsableManagerOutput(strictManagerJson.data)
@@ -2154,7 +2168,12 @@ export class Agent {
                         : null;
                     if (truncatedRetryDecision?.action === 'retry') {
                         truncatedJsonRetryUsed = true;
-                        const correctedPrompt = `${targetPrompt}\n\n[SYSTEM: Your previous reply stopped before the JSON object closed. Reply again with one complete JSON object that ends with a closing brace, and obey every schema maximum length and array maximum size so the output fits the token cap.]`;
+                        const retrySchema = typeof (config as any)?.responseJsonSchemaForProvider === 'function'
+                            ? (config as any).responseJsonSchemaForProvider(String(currentTarget.provider), targetModel)
+                            : config?.responseJsonSchema;
+                        const targetSchemaText = JSON.stringify(retrySchema || {});
+                        const hasSchemaLimits = /"max(?:Length|Items)"/.test(targetSchemaText);
+                        const correctedPrompt = `${targetPrompt}\n\n[SYSTEM: Your previous reply stopped before the JSON object closed. Reply again with one complete JSON object that ends with a closing brace,${hasSchemaLimits ? ' and obey every schema maximum length and array maximum size,' : ''} so the output fits the token cap.]`;
                         prompt = correctedPrompt;
                         targetPrompt = correctedPrompt;
                         context.addEvent({

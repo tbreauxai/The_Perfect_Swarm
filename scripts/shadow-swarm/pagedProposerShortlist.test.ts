@@ -209,10 +209,10 @@ describe('paged proposer path uses the gate-aware shortlist', () => {
 
     expect(a1.fits).toBe(true);
     expect(a1.fit.strategy).toBe('paged');
-    expect(a1.pages.length).toBeGreaterThan(1);
+    expect(a1.pages.length).toBeGreaterThanOrEqual(1);
     expect(a2.fits).toBe(true);
     expect(a2.fit.strategy).toBe('paged');
-    expect(a2.pages.length).toBeGreaterThan(1);
+    expect(a2.pages.length).toBeGreaterThanOrEqual(1);
 
     const allBoardEventIds = new Set(games.map((game) => game.id));
     const seenEventIds = new Set<string>();

@@ -64,11 +64,47 @@ export function isUsableManagerOutput(input: unknown): boolean {
  * Agent.run rejects these before schema repair; synthesis/verification pipelines
  * use this to route to approved-specialist recovery instead of an empty no_play.
  */
+/** Wrap a bare Manager JSON array (array input or strict array string) as a manager response. */
+export function wrapBareManagerArrayReply(
+    input: unknown,
+    defaultTitle: string = 'Executive Swarm Synthesis'
+): { value: unknown; wrapped: boolean } {
+    let candidate = input;
+    if (typeof candidate === 'string') {
+        let text = candidate.trim();
+        const fence = text.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?\s*```$/i);
+        if (fence && fence[1]) text = fence[1].trim();
+        if (text.startsWith('[') && text.endsWith(']')) {
+            try {
+                const parsed = JSON.parse(text);
+                if (Array.isArray(parsed)) candidate = parsed;
+            } catch {
+                // Not a complete bare JSON array; keep the original input.
+            }
+        }
+    }
+    if (!Array.isArray(candidate)) return { value: input, wrapped: false };
+    return {
+        value: {
+            ui_title: defaultTitle,
+            picks: candidate,
+            components: [],
+            _repaired: true
+        },
+        wrapped: true
+    };
+}
+
 export function isMalformedManagerSynthesisOutput(input: unknown): boolean {
     if (typeof input === 'string') {
+        const wrapped = wrapBareManagerArrayReply(input);
+        if (wrapped.wrapped) return !isUsableManagerOutput(wrapped.value);
         return !parseStrictJsonObject(input).ok;
     }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return true;
+    if (Array.isArray(input)) {
+        return !isUsableManagerOutput(wrapBareManagerArrayReply(input).value);
+    }
+    if (!input || typeof input !== 'object') return true;
     return !isUsableManagerOutput(input);
 }
 
@@ -136,8 +172,9 @@ export function hydrateManagerComponents(raw: any): ManagerResponse['components'
  * Domain guard for ManagerResponseSchema: guaranteed valid Generative UI schema.
  */
 export function guardManagerResponse(input: unknown, defaultTitle: string = 'Executive Swarm Synthesis'): ManagerResponse {
-    const { data: raw, repaired: parseRepaired, reasoningTraces } = parseJsonSafeWithStatus<any>(input, {});
-    let wasRepaired = parseRepaired || raw?._repaired === true;
+    const wrappedArray = wrapBareManagerArrayReply(input, defaultTitle);
+    const { data: raw, repaired: parseRepaired, reasoningTraces } = parseJsonSafeWithStatus<any>(wrappedArray.value, {});
+    let wasRepaired = parseRepaired || wrappedArray.wrapped || raw?._repaired === true;
 
     if (reasoningTraces && reasoningTraces.length > 0 && raw && typeof raw === 'object') {
         raw.metadata = {
