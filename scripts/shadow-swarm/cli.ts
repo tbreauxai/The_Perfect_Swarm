@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
-import { DEFAULT_SHADOW_TIMEOUT_MS, runShadowSwarm, writeShadowReport } from './run.ts';
+import { runShadowSwarm, writeShadowReport } from './run.ts';
 import { SHADOW_DAILY_PARLAY_LEGS } from './contracts.ts';
 import { loadLessonsDocument } from './lessons.ts';
 import {
@@ -44,7 +44,7 @@ interface CliArgs {
   mode: Mode;
   snapshot?: string;
   out?: string;
-  timeoutMs: number;
+  timeoutMs?: number;
   help: boolean;
   lessons?: string;
   date?: string;
@@ -63,7 +63,6 @@ const MODES = new Set<Mode>(['run', 'pick', 'grade', 'audit', 'compare', 'no-pla
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     mode: 'run',
-    timeoutMs: DEFAULT_SHADOW_TIMEOUT_MS,
     help: false,
     runsDir: 'shadow-runs',
     retryPending: false,
@@ -170,7 +169,7 @@ function usage(): string {
     '  --bet-id <id>       Actual swarm bet/recommendation id for post-lock comparison (auto-find if omitted)',
     '  --reason <text>     Required no-play reason for no-play mode',
     '  --skip-compare      Skip automatic post-lock comparison after pick mode locks',
-    '  --timeout-ms <ms>   Per-seat time budget (default 360000)',
+    '  --timeout-ms <ms>   Per-seat time budget (default 900000 proposers, 360000 critic/manager)',
     '  --help              Show this help',
   ].join('\n');
 }
@@ -281,7 +280,7 @@ async function runMode(args: CliArgs): Promise<void> {
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
   await restoreShadowCalibrationState();
   const report = await runShadowSwarm(snapshot, {
-    timeoutMs: args.timeoutMs,
+    ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
     calibrationAppId: SHADOW_CALIBRATION_APP_ID,
@@ -311,7 +310,7 @@ async function pickMode(args: CliArgs): Promise<void> {
   await restoreShadowCalibrationState();
   const runNow = new Date();
   const report = await runShadowSwarm(snapshot, {
-    timeoutMs: args.timeoutMs,
+    ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
     calibrationAppId: SHADOW_CALIBRATION_APP_ID,
