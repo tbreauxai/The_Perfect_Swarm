@@ -3123,6 +3123,7 @@ export async function runShadowSwarm(
         }),
         rowMath: snapshot.rowMath ?? null,
         snapshotData: snapshot.data,
+        movementsByRow: boardFreshness.movements,
         now: runReferenceNow,
       });
       const criticTaskEntries = buildCriticRowTask({

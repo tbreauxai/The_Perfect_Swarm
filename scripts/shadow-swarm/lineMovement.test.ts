@@ -3,6 +3,7 @@ import { buildRowLineFreshness, buildSnapshotBoardFreshness, formatBoardFreshnes
 import {
   buildMovementRuleText,
   buildRowLineMovement,
+  isFreshContraSteamMovement,
   SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
   SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
   SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME,
@@ -417,6 +418,79 @@ describe('shadow opening/current line movement and steam contract', () => {
       steamUnavailableRowIds: [],
       steamUnavailableReasons: [],
     });
+  });
+
+  it('unavailable or stale steam never reports movement against a leg', () => {
+    const staleTextMarket = market(
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T10:00:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)',
+      'Steam: TOWARD home Home A (-2.5 -> -4.5, 2.0 pts) | AGAINST away Away A'
+    );
+    const staleFreshness = buildRowLineFreshness({
+      placedLine: 'SPR Away A +4.5(-110)',
+      market: staleTextMarket,
+      header: HEADER,
+      referenceTimeMs: Date.parse(AS_OF),
+    });
+    const staleMovement = buildRowLineMovement({
+      placedLine: 'SPR Away A +4.5(-110)',
+      market: staleTextMarket,
+      header: HEADER,
+      freshness: staleFreshness,
+    });
+    expect(staleMovement.steam).toBe(false);
+    expect(staleMovement.steamUnavailableReason).toBe(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
+    expect(isFreshContraSteamMovement(staleMovement)).toBe(false);
+
+    const staleRowEntry: RowOptionEntry = {
+      rowId: 'R1',
+      text: 'SPR Away A +4.5(-110)',
+      eventId: 'nba-1',
+      lineFreshness: staleFreshness,
+      lineMovement: staleMovement,
+    };
+    const staleCheck = buildCriticLineCheck({
+      row: 'R1',
+      label: staleRowEntry.text,
+      marketKind: 'spread',
+      side: 'Away A',
+      rowEntry: staleRowEntry,
+      header: HEADER,
+      entry: {
+        eventId: 'nba-1',
+        matchup: 'Away A @ Home A',
+        sport: 'basketball_nba',
+        fundamentals: '',
+        injuries: '',
+        market: staleTextMarket,
+        hasDirectionalSteam: true,
+        outCountDiff: 0,
+        netMarginGap: 0,
+      },
+    });
+    expect(staleCheck.status).toBe('matched');
+    expect(staleCheck.movement).not.toBe('against');
+    expect(staleCheck.reason).not.toContain('steam_against_leg');
+    expect(staleCheck.reason).not.toContain('fresh source movement is against pick');
+    expect(staleCheck.reason).toContain('movement unknown');
+
+    // Fresh computed movement steam passes the shared rule.
+    const freshMarket = market(
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)',
+      'Steam: TOWARD home Home A (-2.5 -> -4.5, 2.0 pts)'
+    );
+    const freshFreshness = buildRowLineFreshness({
+      placedLine: 'SPR Away A +4.5(-110)',
+      market: freshMarket,
+      header: HEADER,
+      referenceTimeMs: Date.parse(AS_OF),
+    });
+    const freshMovement = buildRowLineMovement({
+      placedLine: 'SPR Away A +4.5(-110)',
+      market: freshMarket,
+      header: HEADER,
+      freshness: freshFreshness,
+    });
+    expect(isFreshContraSteamMovement(freshMovement)).toBe(true);
   });
 
   it('proposer and Critic read the same steam constants and threshold boundary', () => {

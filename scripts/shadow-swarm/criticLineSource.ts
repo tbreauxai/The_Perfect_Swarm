@@ -77,85 +77,10 @@ function selectSourceLine(market: string, tokens: string[]): string | null {
   return segments.find((segment) => !/^(?:Steam|Divergence|Line history|as of|STALE)\b/i.test(segment)) || null;
 }
 
-function teamAliases(team: string): string[] {
-  const words = clean(team)
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return [];
-  const aliases = new Set<string>([words.join(' ')]);
-  if (words.length > 1) {
-    aliases.add(words.map((word) => word[0] || '').join(''));
-    aliases.add((words[0] || '').slice(0, 3));
-    aliases.add(words[words.length - 1] || '');
-  }
-  if (words.length === 1) {
-    aliases.add((words[0] || '').slice(0, 3));
-  }
-  return Array.from(aliases).filter((alias) => alias.length >= 2);
-}
-
-function sideMatchesTeam(team: string | undefined, sideText: string): boolean {
-  if (!team || !sideText) return false;
-  const haystack = ` ${clean(sideText).toLowerCase().replace(/[^a-z0-9\s]/g, ' ')} `;
-  return teamAliases(team).some((alias) => haystack.includes(` ${alias} `));
-}
-
-function inferPickRole(params: {
-  marketKind: string;
-  side: string;
-  label: string;
-  header?: GameHeader;
-}): 'home' | 'away' | 'over' | 'under' | undefined {
-  const { marketKind, side, label, header } = params;
-  const text = `${side} ${label}`;
-  if (marketKind === 'total' || /\bTOT\b/i.test(label) || /\b(?:over|under)\b/i.test(side)) {
-    if (/\b(?:over)\b/i.test(text) || /\bTOT\s*O\b/i.test(label)) return 'over';
-    if (/\b(?:under)\b/i.test(text) || /\bTOT\s*U\b/i.test(label)) return 'under';
-    if (/^\s*O\b/i.test(side) || /^\s*O\b/i.test(label.replace(/^\s*R\d+\s*:?\s*/i, '').replace(/^TOT\s*/i, ''))) return 'over';
-    if (/^\s*U\b/i.test(side) || /^\s*U\b/i.test(label.replace(/^\s*R\d+\s*:?\s*/i, '').replace(/^TOT\s*/i, ''))) return 'under';
-    return undefined;
-  }
-  if (!header) return undefined;
-  const withoutNumber = text.replace(/[+-]?\d+(?:\.\d+)?/g, ' ');
-  const homeMatch = sideMatchesTeam(header.home, withoutNumber);
-  const awayMatch = sideMatchesTeam(header.away, withoutNumber);
-  if (homeMatch && !awayMatch) return 'home';
-  if (awayMatch && !homeMatch) return 'away';
-  return undefined;
-}
-
-function inferSteamMovement(params: {
-  market: string;
-  marketKind: string;
-  side: string;
-  label: string;
-  header?: GameHeader;
-}): 'none' | 'for' | 'against' | 'unknown' {
-  const { market, marketKind, side, label, header } = params;
+function steamTextIsNeutral(market: string): boolean {
   const steam = clean(market.match(/\bSteam:\s*([^|\n]+)/i)?.[1] || '');
-  if (!steam) return 'unknown';
-  if (/^(?:neutral|none|n\/a)\b/i.test(steam) || /\bno movement data\b/i.test(market)) {
-    return 'none';
-  }
-  const toward = steam.match(/\bTOWARD\s+(home|away|over|under)\b/i);
-  const against = steam.match(/\bAGAINST\s+(home|away|over|under)\b/i);
-  let steamRole: 'home' | 'away' | 'over' | 'under' | undefined;
-  if (toward?.[1]) {
-    steamRole = toward[1].toLowerCase() as 'home' | 'away' | 'over' | 'under';
-  } else if (against?.[1]) {
-    const role = against[1].toLowerCase();
-    steamRole =
-      role === 'home' ? 'away' : role === 'away' ? 'home' : role === 'over' ? 'under' : 'over';
-  }
-  if (!steamRole) return 'unknown';
-  const pickRole = inferPickRole({ marketKind, side, label, header });
-  if (!pickRole) return 'unknown';
-  const samePair =
-    (pickRole === 'over' || pickRole === 'under') === (steamRole === 'over' || steamRole === 'under');
-  if (!samePair) return 'unknown';
-  return pickRole === steamRole ? 'for' : 'against';
+  if (!steam) return false;
+  return /^(?:neutral|none|n\/a)\b/i.test(steam) || /\bno movement data\b/i.test(market);
 }
 
 
@@ -163,6 +88,8 @@ function inferSteamMovement(params: {
  * Binds one cited row to the snapshot market source. The row label is the line
  * the pick would be placed at; the snapshot dossier Market is the source it was
  * built from. Only matching, fresh sources can support a line-movement claim.
+ * Steam direction comes only from the computed fresh line movement; dossier
+ * Steam text alone is never reported as movement against a leg.
  */
 export function buildCriticLineCheck(params: {
   row: string;
@@ -178,6 +105,7 @@ export function buildCriticLineCheck(params: {
 }): ShadowCriticLineCheck {
   const { label, marketKind, side, header, entry, rowEntry } = params;
   void params.row;
+  void marketKind;
   const market = clean(entry?.market);
   const asOf = clean(entry?.asOf) || extractMarketAsOf(market) || null;
   const freshness =
@@ -245,7 +173,6 @@ export function buildCriticLineCheck(params: {
       header,
       freshness,
     });
-  const rawMovement = inferSteamMovement({ market, marketKind, side, label, header });
   const asOfLabel = asOf ? `as of ${asOf}` : 'as-of not recorded';
   const fmt = (value: number | null) =>
     value === null ? 'opening_missing' : value > 0 ? `+${value}` : `${value}`;
@@ -262,15 +189,13 @@ export function buildCriticLineCheck(params: {
         `(threshold ${movementInfo.steamThreshold} in ${SHADOW_STEAM_WINDOW_MINUTES}m)`,
     };
   }
-  const movement = movementInfo.steam
+  const movement: ShadowCriticLineCheck['movement'] = movementInfo.steam
     ? movementInfo.steamForLeg
       ? 'for'
-      : rawMovement === 'unknown'
-        ? 'unknown'
-        : rawMovement
-    : rawMovement === 'unknown'
-      ? 'unknown'
-      : rawMovement;
+      : 'unknown'
+    : steamTextIsNeutral(market)
+      ? 'none'
+      : 'unknown';
   if (movementInfo.steam) {
     return {
       status: 'matched',
@@ -289,9 +214,7 @@ export function buildCriticLineCheck(params: {
       ? 'no movement against pick'
       : movement === 'for'
         ? 'source movement favors pick side'
-        : movement === 'against'
-          ? 'fresh source movement is against pick'
-          : 'movement unknown; do not infer outside lines';
+        : 'movement unknown; do not infer outside lines';
   return {
     status: 'matched',
     movement,

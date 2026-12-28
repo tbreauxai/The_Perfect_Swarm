@@ -8,6 +8,8 @@ import {
   computeDynamicEdgeHurdle,
   edgeGate,
 } from './enginePolicy.ts';
+import { isFreshContraSteamMovement } from './lineMovement.ts';
+import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 
 export const ENGINE_LINE_STALE_HOURS = 6;
 export const ENGINE_LINE_STALE_MINUTES = ENGINE_LINE_STALE_HOURS * 60;
@@ -95,29 +97,16 @@ function oddsFreshnessTimestamps(line: string): number[] {
 
 export interface SnapshotEventSignals {
   lineTimestamps: number[];
-  steamToward: Set<string>;
-  steamAgainst: Set<string>;
 }
 
 function emptySignals(): SnapshotEventSignals {
-  return { lineTimestamps: [], steamToward: new Set(), steamAgainst: new Set() };
+  return { lineTimestamps: [] };
 }
 
-function parseSteamLine(line: string): { toward: Set<string>; against: Set<string> } {
-  const toward = new Set<string>();
-  const against = new Set<string>();
-  for (const part of line.replace(/^Steam:\s*/i, '').split('|')) {
-    for (const match of part.matchAll(/\b(TOWARD|AGAINST)\s+(home|away|over|under)\b/gi)) {
-      const direction = match[1]!.toLowerCase();
-      const side = match[2]!.toLowerCase();
-      if (direction === 'toward') toward.add(side);
-      else against.add(side);
-    }
-  }
-  return { toward, against };
-}
-
-/** Reads per-event line timestamps and steam direction from snapshot dossier text. */
+/**
+ * Reads per-event line timestamps from snapshot dossier text. Dossier Steam text
+ * is not read here: contra-steam vetoes use the computed fresh line movement.
+ */
 export function readSnapshotEventSignals(data: unknown): Map<string, SnapshotEventSignals> {
   const out = new Map<string, SnapshotEventSignals>();
   if (typeof data !== 'string' || !data.trim()) return out;
@@ -133,12 +122,6 @@ export function readSnapshotEventSignals(data: unknown): Map<string, SnapshotEve
   let inDossier = false;
   let currentEvent: string | null = null;
   let slateFreshness: number[] = [];
-  const addSteam = (eventId: string, steamText: string) => {
-    const parsed = parseSteamLine(steamText);
-    const entry = ensure(eventId);
-    for (const side of parsed.toward) entry.steamToward.add(side);
-    for (const side of parsed.against) entry.steamAgainst.add(side);
-  };
   for (const rawLine of data.split(/\r?\n/)) {
     const line = rawLine.trim();
     const header = line.match(/^===\s*(.+?)\s*===$/);
@@ -152,12 +135,6 @@ export function readSnapshotEventSignals(data: unknown): Map<string, SnapshotEve
     if (/^Market:/i.test(line) && currentEvent) {
       const times = marketLineAsOfTimestamps(line);
       if (times.length > 0) ensure(currentEvent).lineTimestamps = times;
-      const steamStart = line.search(/\bSteam:\s*/i);
-      if (steamStart >= 0) addSteam(currentEvent, line.slice(steamStart));
-      continue;
-    }
-    if (/^Steam:/i.test(line) && currentEvent) {
-      addSteam(currentEvent, line);
       continue;
     }
     if (/^Odds freshness:/i.test(line)) {
@@ -179,32 +156,9 @@ export function readSnapshotEventSignals(data: unknown): Map<string, SnapshotEve
   return out;
 }
 
-function sideForLeg(leg: EngineVetoLegInput, rowMath: ShadowRowMath | null): string | null {
-  const rawSide = String(rowMath?.side ?? '').trim().toLowerCase();
-  if (rawSide === 'home' || rawSide === 'away' || rawSide === 'over' || rawSide === 'under') {
-    return rawSide;
-  }
-  const selection = String(leg.selection ?? '').trim().toLowerCase();
-  if (/\bover\b/.test(selection) || /^\s*(?:tot\s*)?o\b/.test(selection)) return 'over';
-  if (/\bunder\b/.test(selection) || /^\s*(?:tot\s*)?u\b/.test(selection)) return 'under';
-  return null;
-}
-
 function marketIsMoneyline(market: unknown): boolean {
   const m = String(market ?? '').trim().toLowerCase();
   return m === 'moneyline' || m === 'h2h' || m === 'ml';
-}
-
-function isContraSteamLeg(
-  leg: EngineVetoLegInput,
-  rowMath: ShadowRowMath | null,
-  signals: SnapshotEventSignals | undefined
-): boolean {
-  if (leg.isSteamMove === true && leg.steamDirection === 'against_pick') return true;
-  if (!signals) return false;
-  const side = sideForLeg(leg, rowMath);
-  if (side && signals.steamAgainst.has(side)) return true;
-  return false;
 }
 
 function rowMathForLeg(
@@ -223,6 +177,7 @@ function evaluateOneLeg(params: {
   leg: EngineVetoLegInput;
   rowMath: ShadowRowMathDocument | null | undefined;
   signalsByEvent: Map<string, SnapshotEventSignals>;
+  movementsByRow?: Map<string, RowLineMovement> | null;
   nowMs: number;
 }): EngineVetoLegResult {
   const { leg, nowMs } = params;
@@ -245,8 +200,13 @@ function evaluateOneLeg(params: {
     }
   }
 
-  // 2. Steam: engine rule is sharp money against the picked side.
-  if (isContraSteamLeg(leg, rowMath, signals)) {
+  // 2. Steam: veto only fresh computed steam against the picked side (same rule as the report).
+  // Dossier Steam text and the manager steam flags never veto without it.
+  const movement =
+    params.movementsByRow?.get(rowId.trim().toUpperCase()) ??
+    params.movementsByRow?.get(rowId) ??
+    null;
+  if (isFreshContraSteamMovement(movement)) {
     fail(`contra_steam_leg: ${rowId}`);
   }
 
@@ -300,6 +260,7 @@ export function applyEngineVetoRules(params: {
   legs: EngineVetoLegInput[];
   rowMath: ShadowRowMathDocument | null | undefined;
   snapshotData: unknown;
+  movementsByRow?: Map<string, RowLineMovement> | null;
   now: Date;
 }): EngineVetoResult {
   const nowMs = params.now.getTime();
@@ -311,6 +272,7 @@ export function applyEngineVetoRules(params: {
       leg,
       rowMath: params.rowMath,
       signalsByEvent,
+      movementsByRow: params.movementsByRow,
       nowMs,
     });
     if (!failure && result.failure) failure = result.failure;
@@ -326,6 +288,7 @@ export function evaluateEngineVetoRows(params: {
   legs: EngineVetoLegInput[];
   rowMath: ShadowRowMathDocument | null | undefined;
   snapshotData: unknown;
+  movementsByRow?: Map<string, RowLineMovement> | null;
   now: Date;
 }): Map<string, EngineVetoLegResult> {
   const nowMs = params.now.getTime();
@@ -333,7 +296,13 @@ export function evaluateEngineVetoRows(params: {
   const out = new Map<string, EngineVetoLegResult>();
   for (const leg of params.legs) {
     out.set(leg.rowId.toUpperCase(), {
-      ...evaluateOneLeg({ leg, rowMath: params.rowMath, signalsByEvent, nowMs }),
+      ...evaluateOneLeg({
+        leg,
+        rowMath: params.rowMath,
+        signalsByEvent,
+        movementsByRow: params.movementsByRow,
+        nowMs,
+      }),
     });
   }
   return out;

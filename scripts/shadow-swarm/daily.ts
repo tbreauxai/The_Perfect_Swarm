@@ -907,10 +907,15 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
+  const movementByRow = new Map<string, RowLineMovement>();
+  for (const entry of catalog.values()) {
+    if (entry.lineMovement) movementByRow.set(entry.rowId.toUpperCase(), entry.lineMovement);
+  }
   const engineVeto = applyEngineVetoRules({
     legs: engineLegs,
     rowMath: snapshot.rowMath ?? null,
     snapshotData: snapshot.data,
+    movementsByRow: movementByRow,
     now: lockNow,
   });
   if (engineVeto.failure) {
