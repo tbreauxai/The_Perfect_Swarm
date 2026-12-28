@@ -283,7 +283,7 @@ describe('local shadow pick uses the live trigger paging path', () => {
     }
   });
 
-  it('pages a 24-row shortlist on a ~136k-char prompt into small pages instead of refusing a single trimmed page', () => {
+  it('pages a 17-event, 24-row shortlist on a ~136k-char prompt into a few packed pages, not one event per page', () => {
     const DATE = '2026-12-28';
     const AS_OF = '2026-12-28T16:30:00.000Z';
     const COMMENCE = '2026-12-28T19:00:00.000Z';
@@ -294,14 +294,13 @@ describe('local shadow pick uses the live trigger paging path', () => {
       const away = `Away University ${i}`;
       const home = `Home State University ${i}`;
       const rows: Array<{ rowId: string; label: string }> = [];
-      for (let k = 0; k < 12; k += 1) {
+      // 8 rows per event, like the live 17-event / 138-row board.
+      for (let k = 0; k < 8; k += 1) {
         const rowId = `R${nextRow++}`;
         const label = k < 2 ? `SPR ${k === 0 ? 'Home' : 'Away'} Team ${i} ${k === 0 ? '-3.5' : '+3.5'}(-110)`
           : k < 4 ? `ML ${k === 2 ? 'Home' : 'Away'} Team ${i}(${k === 2 ? '-165' : '+140'})`
           : k < 6 ? `TOT ${k === 4 ? 'Over' : 'Under'} 221.5(-110)`
-          : k < 8 ? `SPR ${k === 6 ? 'Home' : 'Away'} Team ${i} ${k === 6 ? '-2.5' : '+2.5'}(-110)`
-          : k < 10 ? `ML ${k === 8 ? 'Home' : 'Away'} Team ${i}(${k === 8 ? '-150' : '+130'})`
-          : `TOT ${k === 10 ? 'Over' : 'Under'} 219.5(-110)`;
+          : `SPR ${k === 6 ? 'Home' : 'Away'} Team ${i} ${k === 6 ? '-2.5' : '+2.5'}(-110)`;
         rows.push({ rowId, label });
       }
       games.push({ id: `nba-${40190000 + i}`, away, home, rows });
@@ -396,17 +395,24 @@ describe('local shadow pick uses the live trigger paging path', () => {
       });
       expect(fit.fits).toBe(true);
       expect(fit.fit.strategy).toBe('paged');
-      expect(fit.fit.pages).toBeGreaterThan(1);
+      // A few packed pages (about 5, at most 6), never one event per page.
+      expect(fit.fit.pages).toBeGreaterThanOrEqual(4);
+      expect(fit.fit.pages).toBeLessThanOrEqual(6);
       expect(fit.unfitReason ?? '').not.toMatch(/paging_failed_for_24_games|paging_failed_for_17_games|refusing_single_trimmed_page/);
+      // Every event stays whole, appears once, and stays in order.
       expect(fit.pages.flatMap((page) => page.eventIds)).toEqual(games.map((game) => game.id));
+      expect(new Set(fit.pages.flatMap((page) => page.eventIds)).size).toBe(GAME_COUNT);
       for (const page of fit.pages) {
         expect(seatContentFits(page.systemInstruction, page.prompt, fit.bounds)).toBe(true);
         expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+        // Every offered row appears on every page.
         for (const rowId of shortlist.offeredRowIds) {
           expect(page.prompt).toContain(`${rowId} | event_id=`);
         }
+        // No event is split across pages: a page carries all rows of each event it lists.
         for (const eventId of page.eventIds) {
           const game = games.find((item) => item.id === eventId)!;
+          expect(page.prompt.match(new RegExp(`event_id=${eventId}\\b`, 'g'))?.length).toBeGreaterThan(0);
           for (const row of game.rows) {
             expect(page.prompt).toMatch(new RegExp(`\\b${row.rowId}\\b`));
           }
