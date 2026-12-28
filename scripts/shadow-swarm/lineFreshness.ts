@@ -96,10 +96,11 @@ function asOfFromEntry(entry?: UnifiedGameDossierEntry): string | null {
 }
 
 function slateDateFromHeader(header?: GameHeader, fallbackSlateDate?: string | null): string | null {
+  const fallback = clean(fallbackSlateDate);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fallback)) return fallback;
   const commenceMs = parseLineIsoMs(header?.commence);
   if (commenceMs !== null) return sourceDateFromMs(commenceMs);
-  const fallback = clean(fallbackSlateDate);
-  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : null;
+  return null;
 }
 
 export function buildRowLineFreshness(params: {

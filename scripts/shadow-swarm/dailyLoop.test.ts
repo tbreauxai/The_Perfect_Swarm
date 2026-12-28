@@ -1262,7 +1262,7 @@ describe('daily pick lock', () => {
     const repeatedEventPick = lockDailyPickForTest({
       report: repeatedEventReport,
       snapshot,
-      date: '2026-12-18',
+      date: DATE,
       lessons,
     });
     expect(repeatedEventPick.status).toBe('no_play');
@@ -1301,7 +1301,7 @@ describe('daily pick lock', () => {
     const missingRowPick = lockDailyPickForTest({
       report: missingRowReport,
       snapshot,
-      date: '2026-12-19',
+      date: DATE,
       lessons,
     });
     expect(missingRowPick.status).toBe('no_play');
