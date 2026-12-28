@@ -1,3 +1,21 @@
+# Paging Fit + Failover Schema Fixes (B1, B5)
+
+Branch `fix/paging-fit-failover-schema` from merged main `00e45703` (#523).
+
+## What changed
+- B1: `src/swarm/promptFitPolicy.ts` `resolveSeatChainFitBounds` returns the primary provider's bounds only; `fitSeatContent` prefers the target provider's own bounds (chain only when no provider is supplied). `analystExecution` paging now sizes pages from the primary profile; fallback/backup refit sizes its own pages. Regressions in `promptFitPolicy.test.ts`: large primary (Gemini 32k) + Groq fallback with task >8,965 chars yields a valid page plan whose pages exceed Groq's limit; genuinely small Groq primary still fits every page.
+- B5 schema/prompt: `AgentRunConfig.responseJsonSchemaForProvider` in `src/swarm/types.ts`; `Agent.run` in `src/swarm/agent.ts` builds the schema for the target provider and strips the builder from provider config; `scorecard.ts` supplies the builder and a per-fallback repair prompt (`includeLimits` false when target schema has no limits); `cohere.ts` `sanitizeCohereResponseSchema` strips `maxLength`/`maxItems` recursively without mutating input. Regressions in `scorecard.test.ts` (Groq primary schema keeps limits; Cohere failover schema has none) and `cohere.test.ts`.
+- B5 Gemini truncation: `gemini.ts` classifies truncation (`MAX_TOKENS`/`incomplete_stream`/truncated JSON) before format rejection, preserving `reason`, `parseFailed`, `truncatedJson`, `formatRejection=false`; format rejection requires explicit flag or real status 400 with format wording. `callExecutor.ts` `classifyCallFailure` maps truncated output to `max_tokens` (not format/fatal). Regressions in `gemini.test.ts` and `callExecutor.test.ts`.
+- B5 Manager bare array: `parser/managerGuards.ts` `wrapBareManagerArrayReply` wraps array values or bare array JSON strings as `{ui_title, picks, components, _repaired: true}`; wired into `guardManagerResponse`, `isMalformedManagerSynthesisOutput`, and `agent.ts` strict Manager parse. Regression in `parser.test.ts`.
+- Shadow tests updated to primary-profile semantics: `pageSizeChainFit.test.ts` and `shadowPickPagingPath.test.ts` expectation updates (primary bounds 32k, Groq 8k, per-seat page counts, unfit test uses genuinely small Groq primary).
+
+## Test results
+- `npm run lint` (`tsc --noEmit`) exit 0.
+- Focused suites passed 156/156: `promptFitPolicy.test.ts`, `parser.test.ts`, `callExecutor.test.ts`, `gemini.test.ts`, `cohere.test.ts`, `scorecard.test.ts`, `pageSizeChainFit.test.ts`, `shadowPickPagingPath.test.ts`. Additional impacted suites passed 137/137: `managerGuardAndSchemaRegression.test.ts`, `failover-timeout.test.ts`, `pagedProposerShortlist.test.ts`, plus callExecutor/scorecard/parser/gemini.
+- Full `npm run test:unit`: 376 files passed / 42 failed; 3,413 passed / 65 failed / 6 skipped. Remaining failures are pre-existing on baseline `00e45703`: provider-profile/removed-provider tests, stale repro tests, shadow timeout/expectation tests (`shadowSwarm`, `criticPromptBudget`, `seatChainPolicy`, `seatModelFit`), and 5s timeout flakes; baseline worktree reproduces the changed-area-adjacent failures (`shadowSwarm`, `criticPromptBudget`, `seatChainPolicy`, `dossierCoverageGaps`, `agent.criticFailover`, `criticReasoning`, `partialResult`).
+
+---
+
 # Gemini Cross-Repo Audit Fixes (B6, B9, B10)
 
 Branch `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`.

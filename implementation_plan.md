@@ -1,3 +1,16 @@
+# Paging Fit + Failover Schema Fixes (B1, B5)
+
+Branch `fix/paging-fit-failover-schema` from merged main `00e45703` (#523). Plain audit bug fixes only; no change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking levels, provider profile values, schema, migrations, Qdrant writes, deploy, or merge.
+
+- B1 paging fit: `resolveSeatChainFitBounds` takes the fit floor from the primary seat's own profile; `fitSeatContent` uses the target provider's own bounds (chain only when provider is blank), so a smaller fallback never shrinks primary pages and only constrains pages it actually serves.
+- B5 failover schema/prompt: build scorecard response schema and prompt limits per target provider on failover via `AgentRunConfig.responseJsonSchemaForProvider`; critic repair prompt omits limits for fallbacks without them; Cohere adapter strips `maxLength`/`maxItems` recursively.
+- B5 Gemini truncation: classify truncation before format rejection with its own reason (`max_tokens` / `incomplete_stream`), retry/failover path, and `classifyCallFailure` `max_tokens`; only real status 400 format errors count as format rejection.
+- B5 Manager array: wrap a bare JSON array `[...]` as `{ui_title, picks, components, _repaired: true}` before validation.
+
+One branch/PR; regressions cover each fix; docs updated.
+
+---
+
 # Gemini Cross-Repo Audit Fixes (B6, B9, B10)
 
 Branch `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`. Small correctness fixes only; no change to board context, pick lists, shortlist filters, gate thresholds, roster, thinking, schema, migrations, Qdrant writes, deploy, or merge. All fixes keep swarm inputs semantically unchanged except correcting stale-date classification, zero-crossing movement direction, and single-row market percentage.

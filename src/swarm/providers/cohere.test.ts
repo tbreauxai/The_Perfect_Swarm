@@ -149,6 +149,43 @@ describe('CohereAdapter', () => {
         expect(bodies[0].response_format.json_schema.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
     });
 
+    it('strips maxLength and maxItems from the response schema before sending to Cohere', async () => {
+        const adapter = new CohereAdapter();
+        const bodies: any[] = [];
+        globalThis.fetch = vi.fn(async (_url: string, opts: any) => {
+            bodies.push(JSON.parse(opts.body));
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"a1","picks":[]}' }, finish_reason: 'stop' }]
+                })
+            };
+        }) as any;
+        const schema = {
+            type: 'object',
+            properties: {
+                seat: { type: 'string', maxLength: 80 },
+                picks: { type: 'array', maxItems: 8, items: { type: 'object', properties: { row: { type: 'string', maxLength: 12 } } } }
+            },
+            required: ['seat', 'picks']
+        };
+        await adapter.call({
+            apiKey: 'co-key',
+            modelName: 'command-a-03-2025',
+            prompt: 'Return JSON',
+            config: { responseMimeType: 'application/json', responseJsonSchema: schema }
+        });
+        const sent = bodies[0].response_format.json_schema.schema;
+        expect(JSON.stringify(sent)).not.toContain('maxLength');
+        expect(JSON.stringify(sent)).not.toContain('maxItems');
+        expect(sent.properties.seat).toEqual({ type: 'string' });
+        expect(sent.properties.picks.type).toBe('array');
+        // The caller's schema object is not mutated.
+        expect(schema.properties.seat.maxLength).toBe(80);
+    });
+
     it('downgrades json_schema to json_object in one retry and stops on the second 400', async () => {
         const adapter = new CohereAdapter();
         const bodies: any[] = [];

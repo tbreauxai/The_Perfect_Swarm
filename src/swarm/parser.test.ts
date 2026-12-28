@@ -389,6 +389,20 @@ describe('guardVerificationResult', () => {
         expect(result.components[0]?.type).toBe('MetricCard');
     });
 
+    it('wraps a bare Manager JSON array as picks before validation', () => {
+        const picks = [
+            { row: 'R12', side: 'Home', reason: 'line value' },
+            { row: 'R40', side: 'Away', reason: 'steam move' },
+        ];
+        for (const input of [JSON.stringify(picks), picks]) {
+            const result = guardManagerResponse(input);
+            expect(result._repaired).toBe(true);
+            expect(result.picks).toHaveLength(2);
+            expect(result.ui_title).toBeTruthy();
+            expect(result.components.length).toBeGreaterThan(0);
+        }
+    });
+
     it('handles minified keys in guardAnalystResponse and inverts them with _repaired: true', () => {
         const minifiedJson = JSON.stringify({
             ins: ['Key minified insight'],

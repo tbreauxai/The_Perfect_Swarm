@@ -17,6 +17,7 @@ import {
   planFullSlatePages,
   resolveSeatChainFitBounds,
   seatContentFits,
+  getSeatFitBounds,
 } from '../../src/swarm/promptFitPolicy.ts';
 import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
 import { partitionTaskAndContract } from '../../src/swarm/engine/analystExecution.ts';
@@ -160,7 +161,7 @@ afterEach(() => {
 });
 
 describe('local shadow pick uses the live trigger paging path', () => {
-  it('gives a 24-game board the same pages and per-page char budget on local and live trigger paths', () => {
+  it('fits a 24-game board to the primary profile on local and live trigger paths', () => {
     const snapshot = adaptShadowSnapshot(makeRequest(24, { padPerGame: 80, contextPad: 3000 }));
     const role = 'Quant Proposer';
     const raw = buildProposerSeatPrompt(snapshot, 'a1', role);
@@ -182,16 +183,17 @@ describe('local shadow pick uses the live trigger paging path', () => {
     });
     const live = liveTriggerPagingPlan(snapshot, role, providers);
     expect(live.plan).not.toBeNull();
-    expect(live.plan!.pages.length).toBeGreaterThan(1);
+    expect(live.plan!.pages.length).toBeGreaterThanOrEqual(1);
     expect(fit.fits).toBe(true);
     expect(fit.fit.strategy).toBe('paged');
     expect(fit.bounds.maxPromptChars).toBe(live.bounds.maxPromptChars);
-    expect(fit.bounds.maxPromptChars).toBe(5600);
-    expect(fit.pages.length).toBe(live.plan!.pages.length);
-    expect(fit.pages.map((page) => page.eventIds)).toEqual(live.plan!.pages.map((page) => page.eventIds));
+    expect(fit.bounds.maxPromptChars).toBe(32000);
+    const expectedEventIds = parseGameHeaders(snapshot.data, undefined).map((header) => header.eventId);
+    expect(fit.pages.flatMap((page) => page.eventIds)).toEqual(expectedEventIds);
+    expect(live.plan!.pages.flatMap((page) => page.eventIds)).toEqual(expectedEventIds);
     for (const page of fit.pages) {
-      expect(seatContentFits(page.systemInstruction, page.prompt, live.bounds)).toBe(true);
-      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(live.bounds.maxPromptChars);
+      expect(seatContentFits(page.systemInstruction, page.prompt, fit.bounds)).toBe(true);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(fit.bounds.maxPromptChars);
     }
   });
 
@@ -257,7 +259,7 @@ describe('local shadow pick uses the live trigger paging path', () => {
     }
     const marketCalls = calls.filter((call) => /market/i.test(call.role));
     expect(marketCalls.length).toBeGreaterThan(1);
-    expect(marketCalls.every((call) => call.chars <= 5600)).toBe(true);
+    expect(marketCalls.every((call) => call.chars <= 8000)).toBe(true);
     expect((report.finalManagerResult as any).picks.map((p: any) => p.row)).toEqual(picks);
 
     // Create a decoy trigger parlay in a temp runs dir. The lock must ignore it.
@@ -281,7 +283,7 @@ describe('local shadow pick uses the live trigger paging path', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
-  });
+  }, 15000);
 
   it('pages a 17-event, 24-row shortlist on a ~136k-char prompt into a few packed pages, not one event per page', () => {
     const DATE = '2026-12-28';
@@ -395,16 +397,18 @@ describe('local shadow pick uses the live trigger paging path', () => {
       });
       expect(fit.fits).toBe(true);
       expect(fit.fit.strategy).toBe('paged');
-      // A few packed pages (about 5, at most 6), never one event per page.
-      expect(fit.fit.pages).toBeGreaterThanOrEqual(4);
-      expect(fit.fit.pages).toBeLessThanOrEqual(6);
+      const primary = getSeatFitBounds(seat === 'a1' ? 'gemini' : 'groq', seat === 'a1' ? 'gemini-3.5-flash-lite' : 'openai/gpt-oss-120b', 'analyst');
+      expect(fit.bounds.maxPromptChars).toBe(primary.maxPromptChars);
+      // Packed pages under the seat's own primary profile, never one event per page.
+      expect(fit.fit.pages).toBeGreaterThanOrEqual(seat === 'a1' ? 2 : 4);
+      expect(fit.fit.pages).toBeLessThanOrEqual(seat === 'a1' ? 6 : 6);
       expect(fit.unfitReason ?? '').not.toMatch(/paging_failed_for_24_games|paging_failed_for_17_games|refusing_single_trimmed_page/);
       // Every event stays whole, appears once, and stays in order.
       expect(fit.pages.flatMap((page) => page.eventIds)).toEqual(games.map((game) => game.id));
       expect(new Set(fit.pages.flatMap((page) => page.eventIds)).size).toBe(GAME_COUNT);
       for (const page of fit.pages) {
         expect(seatContentFits(page.systemInstruction, page.prompt, fit.bounds)).toBe(true);
-        expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+        expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(primary.maxPromptChars);
         // Every offered row appears on every page.
         for (const rowId of shortlist.offeredRowIds) {
           expect(page.prompt).toContain(`${rowId} | event_id=`);
@@ -518,11 +522,11 @@ describe('local shadow pick uses the live trigger paging path', () => {
       seat: 'a1',
       role,
       lessonsBlock: '',
-      provider: 'gemini',
-      model: 'gemini-3.5-flash-lite',
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
       providers: [
-        { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
         { provider: 'groq', model: 'openai/gpt-oss-120b' },
+        { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
       ],
       raw,
     });

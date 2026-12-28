@@ -1751,8 +1751,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             let pagedLessonsUsed = pagedLessonsBlock;
             if (pagingEligible) {
                 const providerCaps = getModelCapabilities(analyst.provider, analyst.modelName);
-                // Pages may fail over to any target in the analyst chain; size every page
-                // against the smallest provider char/token limit in that chain.
+                // Size every page from the primary seat profile. A smaller fallback only
+                // constrains the pages it actually serves, never the primary page plan.
                 const pagedChainBounds = resolveSeatChainFitBounds([
                     { provider: String(analyst.provider || ''), model: String((analyst as any).modelName || '') },
                     ...configuredCriticFallbacks.map((fb: any) => ({

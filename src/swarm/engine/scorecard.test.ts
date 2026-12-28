@@ -504,6 +504,54 @@ describe("R2-S2 validation and repair", () => {
     expect((v.scorecard as any)?.row_risks).toEqual([{ row: "R12", key_risk: "late scratch" }]);
   });
 
+  it("builds the scorecard response schema per failover target and omits Groq limits for Cohere", async () => {
+    const schemasByProvider: Record<string, any> = {};
+    ProviderRegistry.register({
+      providerName: "groq",
+      async call(options: any) {
+        schemasByProvider.groq = options.config?.responseJsonSchema;
+        return "not valid scorecard";
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "cohere",
+      async call(options: any) {
+        schemasByProvider.cohere = options.config?.responseJsonSchema;
+        return JSON.stringify(VALID);
+      },
+    } as any);
+    try {
+      const agent = new Agent(
+        "Test Analyst",
+        "openai/gpt-oss-120b",
+        "groq" as any,
+        "k",
+        undefined,
+        [{ provider: "cohere" as any, modelName: "command-a-03-2025", apiKey: "k2" }],
+        undefined,
+        "a1",
+      );
+      agent.preserveFallbackOrder = true;
+      const context = new SwarmContext();
+      const result = await runScorecardSeat({
+        agent: agent as any,
+        seat: "a1",
+        prompt: "P",
+        context,
+        runConfig: { responseMimeType: "application/json", maxTokens: 800 },
+      });
+      expect(result.scorecard).toBeDefined();
+      expect(JSON.stringify(schemasByProvider.groq)).toContain('"maxLength"');
+      expect(JSON.stringify(schemasByProvider.groq)).toContain('"maxItems"');
+      expect(schemasByProvider.cohere).toBeDefined();
+      expect(JSON.stringify(schemasByProvider.cohere)).not.toContain('maxLength');
+      expect(JSON.stringify(schemasByProvider.cohere)).not.toContain('maxItems');
+    } finally {
+      ProviderRegistry.register(new GroqAdapter());
+      ProviderRegistry.register(new CohereAdapter());
+    }
+  });
+
   it("L39c: critic scorecard validation fails over to a usable fallback provider before degrading", async () => {
     const calls: string[] = [];
     const invalid = JSON.stringify({

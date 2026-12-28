@@ -257,10 +257,27 @@ export function buildScorecardResponseSchema(
     return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
 }
 
+/** Build the scorecard schema per failover target: strict limits only where supported (Groq). */
+export function buildScorecardResponseSchemaForProvider(
+    provider: string | undefined,
+    schema: { safeParse: (data: unknown) => any } = AnalystScorecardSchema,
+    v2: boolean = scorecardV2()
+): Record<string, any> {
+    const includeLimits = String(provider || '').toLowerCase().trim() === 'groq';
+    return buildScorecardResponseSchema(schema, v2, { includeLimits });
+}
+
 /** L85: repair retry prompt states the nested parlay shape explicitly. */
-export function buildScorecardRepairPrompt(prompt: string, error?: string): string {
+export function buildScorecardRepairPrompt(
+    prompt: string,
+    error?: string,
+    options: { includeLimits?: boolean } = {}
+): string {
     const reason = error || 'schema validation failed';
-    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. Return one complete JSON object that ends with a closing brace; obey field limits and array max size. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
+    const limitsRule = options.includeLimits === false
+        ? 'Keep the JSON concise and complete.'
+        : 'obey field limits and array max size.';
+    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. Return one complete JSON object that ends with a closing brace; ${limitsRule} If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
 }
 
 /**
@@ -608,10 +625,12 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         });
     };
     const schema = opts.schema || AnalystScorecardSchema;
-    const isGroqSeat = String(agent.provider || '').toLowerCase() === 'groq';
+    const buildSchemaForTarget = (provider: string | undefined) =>
+        buildScorecardResponseSchemaForProvider(provider, schema, scorecardV2());
     const scorecardRunConfig: AgentRunConfig = {
         ...(runConfig || {}),
-        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2(), { includeLimits: isGroqSeat }),
+        responseJsonSchema: buildSchemaForTarget(String(agent.provider || '')),
+        responseJsonSchemaForProvider: (provider: string) => buildSchemaForTarget(provider),
         strictJsonSchema: true
     };
 
@@ -708,10 +727,10 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
             (typeof (agent as any).getSystemInstruction === 'function'
                 ? (agent as any).getSystemInstruction()
                 : (agent as any).systemInstruction);
-        const failoverRepairPrompt = buildScorecardRepairPrompt(prompt, v1.error);
         for (const fb of Array.isArray(rawFallbacks) ? rawFallbacks : []) {
             if (!fb || !fb.provider) continue;
             const fbProv = String(fb.provider).toLowerCase();
+            const failoverRepairPrompt = buildScorecardRepairPrompt(prompt, v1.error, { includeLimits: fbProv === 'groq' });
             const fbModel = String(fb.modelName || DEFAULT_PROVIDER_MODELS[fbProv] || '').trim();
             if (!fbModel) continue;
             if (
@@ -737,6 +756,7 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
                 if (systemInstruction) backupAgent.setSystemInstruction(systemInstruction);
                 const failoverRaw = await backupAgent.run(failoverRepairPrompt, context, {
                     ...scorecardRunConfig,
+                    responseJsonSchema: buildSchemaForTarget(fbProv),
                     responseMimeType: 'application/json',
                     bypassCache: true
                 });

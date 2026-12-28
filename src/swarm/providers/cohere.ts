@@ -3,6 +3,20 @@ import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { getModelOutputProfile, getProviderRequestPolicy, getSeatOutputTokenCap } from './profiles/registry.ts';
 
+/** Cohere json_schema rejects maxLength/maxItems; strip them at every nesting level. */
+export function sanitizeCohereResponseSchema<T>(node: T): T {
+    if (Array.isArray(node)) {
+        return node.map((item) => sanitizeCohereResponseSchema(item)) as T;
+    }
+    if (!node || typeof node !== 'object') return node;
+    const out: Record<string, any> = {};
+    for (const [key, value] of Object.entries(node as Record<string, any>)) {
+        if (key === 'maxLength' || key === 'maxItems') continue;
+        out[key] = sanitizeCohereResponseSchema(value);
+    }
+    return out as T;
+}
+
 export const COHERE_DEFAULT_MODEL = 'command-a-03-2025';
 export const COHERE_CHAT_ENDPOINT = 'https://api.cohere.ai/compatibility/v1/chat/completions';
 export const COHERE_MODELS_ENDPOINT = 'https://api.cohere.com/v1/models';
@@ -79,7 +93,7 @@ export class CohereAdapter implements ProviderAdapter {
         const isJson = options.config?.responseMimeType === 'application/json';
         const responseJsonSchema = options.config?.responseJsonSchema;
         const responseFormat = isJson && responseJsonSchema && typeof responseJsonSchema === 'object'
-            ? { type: 'json_schema', json_schema: { name: 'swarm_response', schema: responseJsonSchema } }
+            ? { type: 'json_schema', json_schema: { name: 'swarm_response', schema: sanitizeCohereResponseSchema(responseJsonSchema) } }
             : undefined;
 
         return executeOpenAiCompatibleChat(options, {

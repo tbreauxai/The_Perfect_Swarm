@@ -266,6 +266,8 @@ export interface AgentRunConfig {
     zodSchema?: any;
     /** L85: optional JSON schema for providers that enforce structured output (Cohere response_format.json_schema). */
     responseJsonSchema?: Record<string, any>;
+    /** Optional provider-aware response schema builder applied to every target on failover. */
+    responseJsonSchemaForProvider?: (provider: string, model: string) => Record<string, any> | undefined;
     /** Send responseJsonSchema as a strict response_format.json_schema on OpenAI-compatible providers. */
     strictJsonSchema?: boolean;
     /** Optional observer for the exact request sent to a provider (Agent-level and provider body captures). */
