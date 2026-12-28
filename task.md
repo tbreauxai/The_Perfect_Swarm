@@ -1,12 +1,37 @@
-# Gemini Cross-Repo Audit Fixes (B6, B9, B10)
+# Shadow Funnel Acceptance + Veto Hard Fail (2026-12-28)
 
-Branch: `fix/gemini-audit-b6-b9-b10` from main `af0b56aa`. No merge, deploy, schema, migration, Qdrant write, roster, or thinking change.
+Branch: `fix/shadow-funnel-veto-hard-fail` from main `09f55d52` (#522). No roster, thinking-level, provider-profile, shortlist-filter, schema, migration, Qdrant, deploy, or merge change.
 
 ## **[Stage 1 | Persona: Architect]**
-- [x] Checked B6/B9/B10 against current main `af0b56aa`; all three still present or partly present.
-- [x] B6: `sourceDateFromMs` and the header commence fallback used UTC dates; changed both to America/Chicago slate dates.
-- [x] B9: spread sign mirroring flipped explicit same-side zero-crossing moves; restricted mirroring to explicit opposite-side or bare one-sided home quotes.
-- [x] B10: compact dossier now computes a single-row pool from its own implied price; single-row regression updated. DuelOdds `singlePick.resolveCitedRow` handled in separate DuelOdds PR.
+- [x] Audited Part A funnel gaps: partial-math rows dropped as `ev_missing`, Critic `risk` excluded from allowlist, fixed 3-leg target with no adaptive drop, and pick output missing counts/reason.
+- [x] Audited Part B veto gaps: TPS withheld `edge_withheld` skipped, missing `ev_percentage` skipped instead of code-computing EV, and DuelOdds shadow-engine-veto needed the same computed-EV fallback.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] TPS partial-math rows stay playable: `resolveRowEvPercentage` computes EV% from `p_final` + `price_american`; truly unpriced rows drop as `ev_missing` with named `ev_unpriceable` detail. README `scripts/shadow-swarm/README.md` updated.
+- [x] Critic `risk` rows stay in the allowlist and slate, with the caveat preserved in prompts and locked pick reasoning.
+- [x] `SHADOW_ADAPTIVE_LEG_COUNT` (default on) adapts target 3 -> 2 -> 1 from approved row count; flag off keeps existing 3-leg behavior. Consensus records `requestedLegCount`/`adaptiveLegCount`; pick output records `legsOffered`, `legsPassed`, `legCountReason`.
+- [x] TPS engineVeto hard-fails `edge_withheld`, negative computed EV, and withheld/missing edge while genuinely missing inputs still skip as before.
+- [x] DuelOdds shadow-engine-veto hard-fails withheld/negative computed EV with the same computed-EV fallback; separate DuelOdds branch/PR.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Regressions: withheld-edge pass-fails-today, computed EV pass/fail, missing-input skip, partial-math slate eligibility, risk usable/caveat, 2-leg lock, 1-leg lock, adaptive manager-returns-2, flag-off 3-leg requirement, and DuelOdds hard-fail/skip tests.
+- [x] TPS targeted shadow suites: 6 files passed / 1 file has one pre-existing baseline failure (`reuses the real seat prompts...` expects 12000 maxTokens but HEAD also returns 800); 122 passed. `npm run lint` exit 0. Full `npm run test:unit`: 379 files passed / 39 failed (51 tests), all failures pre-existing on baseline HEAD; details in `walkthrough.md`.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`, and `scripts/shadow-swarm/README.md`; preserved the dirty Piece 4 section.
+- [ ] Not done: merge, deploy, schema/migration, Qdrant writes, roster/thinking/provider-profile/shortlist-filter changes.
+
+---
+
+# Piece 4 Live Test (2026-12-28)
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Verified Render live on `af0b56aa`: root `last-modified` `2026-12-28 21:17:41 GMT`, root SHA-256 `afd335f7...` matches local build; `/api/health` 200; `/api/ready` 200.
+- [x] Confirmed today's public slate: 50 unique events in `game_context_current` and `game_board_v2` (NCAAB 36, NHL 7, NBA 4, NCAAF 2, NFL 1).
+- [ ] Live parlay run for 2026-12-28: blocked by missing auth. `/api/swarm/analyze`, `/api/swarm/stream`, and `/api/swarm/config` return 401 `Unauthorized`; no `SWARM_APP_TOKEN`, E2E credentials, or `.env` values exist in this workspace.
+- [ ] No live page counts, timings, timeout/`PARSE_FAILED:max_tokens` events, fallback seats, or notifications errors collected; no run executed and no mock substituted.
+- [x] Wrote blocked-run evidence report: `.live-verify/2026-12-28-piece4/verification-report.md` and raw probe log `.live-verify/2026-12-28-piece4/deploy-and-auth-probe.log`.
+- [ ] Needs Tyler: save `SWARM_APP_TOKEN` (token part of Render `SWARM_APP_TOKENS`) as Freebuff project secret; or `E2E_EMAIL` + `E2E_PASSWORD` / `E2E_ACCESS_TOKEN` for the DuelOdds shadow/no-lock path.
 
 ---
 

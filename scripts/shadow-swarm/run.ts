@@ -47,8 +47,11 @@ import {
   criticVerdictCardToScorecard,
   CriticVerdictScorecardSchema,
   enforceManagerContract,
+  isShadowAdaptiveLegCountEnabled,
   parseTargetLegCount,
+  resolveAdaptiveTargetLegCount,
   reviseCriticLineMovementVerdicts,
+  SHADOW_ADAPTIVE_LEG_COUNT_REASON,
   SHADOW_DAILY_PARLAY_LEGS,
   summarizeCriticVerdictCard,
   validateCriticVerdictResponse,
@@ -2000,6 +2003,8 @@ function buildShadowConsensusRecord(params: {
   criticBlanketVetoReasonCounts: Record<string, number>;
   criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
   targetLegCount: number | null;
+  requestedLegCount?: number | null;
+  adaptiveLegCount?: boolean;
   legCountReason: ShadowConsensusRecord['legCountReason'];
   rejectedPickIds?: Array<{ row: string | null; reason: string }>;
   managerResult: any | null;
@@ -2071,6 +2076,8 @@ function buildShadowConsensusRecord(params: {
     managerSelectedLegCount: managerPicks.length,
     managerSelectedRowIds,
     targetLegCount: params.targetLegCount,
+    requestedLegCount: params.requestedLegCount ?? params.targetLegCount,
+    adaptiveLegCount: params.adaptiveLegCount === true,
     legCountReason: params.legCountReason,
     rejectedPickIds: params.rejectedPickIds || [],
     managerOutcome,
@@ -2896,7 +2903,10 @@ export async function runShadowSwarm(
   let criticLineGuardAdjustmentsForConsensus: ShadowCriticLineGuardAdjustment[] = [];
   let managerConsensusClaimRejected = false;
   let managerConsensusClaim: string | null = null;
+  const managerRequestedLegs = managerTargetLegs ?? null;
+  const adaptiveLegCountEnabled = isShadowAdaptiveLegCountEnabled();
   let managerTargetLegCountForConsensus: number | null = managerTargetLegs ?? null;
+  let managerAdaptiveLegCountForConsensus = false;
   let managerLegCountReasonForConsensus: ShadowConsensusRecord['legCountReason'] = null;
   let managerRejectedPickIdsForConsensus: Array<{ row: string | null; reason: string }> = [];
   let managerProbabilityCalibration: ProbabilityCalibrationResult | null = null;
@@ -3507,9 +3517,14 @@ export async function runShadowSwarm(
           : extractCriticScorecardApprovedRowIds(criticScorecard);
         criticApprovedForConsensus = criticApprovedRowIds;
         criticBlanketForConsensus = criticBlanketVeto;
+        const managerEffectiveLegs = resolveAdaptiveTargetLegCount({
+          requestedLegs: managerTargetLegs,
+          approvedRowCount: criticApprovedRowIds.length,
+          adaptiveEnabled: adaptiveLegCountEnabled,
+        });
         const approvedNotes = new Map<string, string>();
         for (const entry of Array.isArray((finalCriticCard as any)?.verdicts) ? (finalCriticCard as any).verdicts : []) {
-          if (entry?.verdict === 'approve' && entry?.row) {
+          if ((entry?.verdict === 'approve' || entry?.verdict === 'risk') && entry?.row) {
             approvedNotes.set(String(entry.row).trim().toUpperCase(), String(entry.note || '').trim());
           }
         }
@@ -3521,7 +3536,7 @@ export async function runShadowSwarm(
             role: manager.role,
           },
           lessonsBlock,
-          managerTargetLegs,
+          managerEffectiveLegs ?? undefined,
           criticApprovedRowIds
         );
         const managerFit = fitManagerSeatContent({
@@ -3530,7 +3545,7 @@ export async function runShadowSwarm(
           provider: String(manager.provider || ''),
           model: String(manager.modelName || ''),
           lessonsBlock,
-          targetLegs: managerTargetLegs,
+          targetLegs: managerEffectiveLegs ?? undefined,
           approvedRowIds: criticApprovedRowIds,
           raw: managerPrompt,
         });
@@ -3547,7 +3562,7 @@ export async function runShadowSwarm(
           seatTimeoutMs,
           snapshot,
           agents,
-          targetLegs: managerTargetLegs,
+          targetLegs: managerEffectiveLegs ?? undefined,
         };
         const managerBackupAgents = buildSeatFallbackAgents(manager, 'manager');
         // The manager seat loop owns provider retries so every provider attempt
@@ -3826,15 +3841,28 @@ export async function runShadowSwarm(
             approvedRowIds: criticApprovedRowIds,
             criticBlanketVeto,
             overlapCount: overlap.count,
-            targetLegs: managerTargetLegs,
+            targetLegs: managerEffectiveLegs ?? undefined,
             approvedNotes,
+            adaptiveLegCount: adaptiveLegCountEnabled,
             calibrationFit,
           });
           managerProbabilityCalibration = managerContract.probabilityCalibration;
           managerConsensusClaimRejected = managerContract.consensusClaimRejected;
           managerConsensusClaim = managerContract.consensusClaim;
           managerTargetLegCountForConsensus = managerContract.targetLegCount;
-          managerLegCountReasonForConsensus = managerContract.legCountReason;
+          managerLegCountReasonForConsensus =
+            managerContract.legCountReason ??
+            (managerEffectiveLegs !== null &&
+            managerRequestedLegs !== null &&
+            managerEffectiveLegs < managerRequestedLegs
+              ? SHADOW_ADAPTIVE_LEG_COUNT_REASON
+              : null);
+          managerAdaptiveLegCountForConsensus =
+            adaptiveLegCountEnabled &&
+            ((managerEffectiveLegs !== null &&
+              managerRequestedLegs !== null &&
+              managerEffectiveLegs < managerRequestedLegs) ||
+              managerContract.legCountReason === SHADOW_ADAPTIVE_LEG_COUNT_REASON);
           managerRejectedPickIdsForConsensus = managerContract.rejectedPickIds;
           for (const message of managerContract.errors) {
             errors.push({ seat: 'manager', role: managerOutcome.report.role, message });
@@ -3884,6 +3912,8 @@ export async function runShadowSwarm(
         criticBlanketVetoReasonCounts: criticBlanketVetoReasonCountsForConsensus,
         criticLineGuardAdjustments: criticLineGuardAdjustmentsForConsensus,
         targetLegCount: managerTargetLegCountForConsensus,
+        requestedLegCount: managerRequestedLegs,
+        adaptiveLegCount: managerAdaptiveLegCountForConsensus,
         legCountReason: managerLegCountReasonForConsensus,
         rejectedPickIds: managerRejectedPickIdsForConsensus,
         managerResult: finalManagerResult,

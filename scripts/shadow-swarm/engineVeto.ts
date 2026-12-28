@@ -8,6 +8,7 @@ import {
   computeDynamicEdgeHurdle,
   edgeGate,
 } from './enginePolicy.ts';
+import { americanToDecimal } from './gradingMath.ts';
 import { isFreshContraSteamMovement } from './lineMovement.ts';
 import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 
@@ -30,6 +31,9 @@ export interface ShadowRowMath {
   model_spread_a?: number | null;
   lineup_status?: string | null;
   goalie_status?: string | null;
+  edge_withheld?: string | null;
+  math_status?: 'complete' | 'partial' | 'missing' | string | null;
+  missing_fields?: string[];
   [key: string]: unknown;
 }
 
@@ -161,6 +165,33 @@ function marketIsMoneyline(market: unknown): boolean {
   return m === 'moneyline' || m === 'h2h' || m === 'ml';
 }
 
+/**
+ * Resolves EV percentage points for a row. When `ev_percentage` is missing or
+ * non-finite, compute it in code from `p_final` and `price_american` when both
+ * allow a price. Returns null only when the row truly cannot be priced.
+ */
+export function resolveRowEvPercentage(rowMath: ShadowRowMath | null | undefined): number | null {
+  if (!rowMath) return null;
+  const raw = rowMath.ev_percentage;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const pFinal = rowMath.p_final;
+  const price = rowMath.price_american;
+  if (
+    typeof pFinal !== 'number' ||
+    !Number.isFinite(pFinal) ||
+    pFinal <= 0 ||
+    pFinal >= 1 ||
+    typeof price !== 'number' ||
+    !Number.isFinite(price) ||
+    price === 0
+  ) {
+    return null;
+  }
+  const decimal = americanToDecimal(price);
+  if (decimal === null) return null;
+  return Math.round((pFinal * decimal - 1) * 10000) / 100;
+}
+
 function rowMathForLeg(
   rowMathDoc: ShadowRowMathDocument | null | undefined,
   rowId: string
@@ -224,31 +255,36 @@ function evaluateOneLeg(params: {
     }
   }
 
-  // 4. Edge hurdle: engine edgeGate with the dynamic hurdle. Missing EV or price skips only this check.
-  const evRaw = rowMath?.ev_percentage;
-  const evPct = typeof evRaw === 'number' && Number.isFinite(evRaw) ? evRaw : null;
+  // 4. Edge hurdle: engine edgeGate with the dynamic hurdle. Withheld EV hard fails;
+  // partial-math rows compute EV from p_final + price in code. Missing inputs still skip only this check.
   const priceRaw = rowMath?.price_american ?? leg.oddsAmerican;
   const price = typeof priceRaw === 'number' && Number.isFinite(priceRaw) ? priceRaw : null;
-  if (evPct === null || price === null) {
-    skippedChecks.push(ENGINE_VETO_SKIP_EDGE);
+  const withheld = String(rowMath?.edge_withheld ?? '').trim().toLowerCase() === 'model_disagrees_market';
+  if (withheld) {
+    fail(`edge_below_min: ${rowId}`);
   } else {
-    const market = rowMath?.market ?? leg.market;
-    const widthRaw = rowMath?.model_spread_a;
-    const devigEnvelopeWidth =
-      typeof widthRaw === 'number' && Number.isFinite(widthRaw) && widthRaw !== 0
-        ? Math.abs(widthRaw)
-        : undefined;
-    const hurdle = computeDynamicEdgeHurdle({
-      baseMinEdgePct: baseMinEdgeForMarket(market, price),
-      market,
-      americanOdds: price,
-      devigEnvelopeWidth,
-      lineupStatus: (rowMath?.lineup_status ?? undefined) as any,
-      goalieStatus: (rowMath?.goalie_status ?? undefined) as any,
-    });
-    const gate = edgeGate(market, price, evPct, hurdle.hurdlePct);
-    if (!gate.pass) {
-      fail(gate.reason === 'edge_below_min' ? `edge_below_min: ${rowId}` : `edge_${gate.reason}: ${rowId}`);
+    const evPct = resolveRowEvPercentage(rowMath);
+    if (evPct === null || price === null) {
+      skippedChecks.push(ENGINE_VETO_SKIP_EDGE);
+    } else {
+      const market = rowMath?.market ?? leg.market;
+      const widthRaw = rowMath?.model_spread_a;
+      const devigEnvelopeWidth =
+        typeof widthRaw === 'number' && Number.isFinite(widthRaw) && widthRaw !== 0
+          ? Math.abs(widthRaw)
+          : undefined;
+      const hurdle = computeDynamicEdgeHurdle({
+        baseMinEdgePct: baseMinEdgeForMarket(market, price),
+        market,
+        americanOdds: price,
+        devigEnvelopeWidth,
+        lineupStatus: (rowMath?.lineup_status ?? undefined) as any,
+        goalieStatus: (rowMath?.goalie_status ?? undefined) as any,
+      });
+      const gate = edgeGate(market, price, evPct, hurdle.hurdlePct);
+      if (!gate.pass) {
+        fail(gate.reason === 'edge_below_min' ? `edge_below_min: ${rowId}` : `edge_${gate.reason}: ${rowId}`);
+      }
     }
   }
 

@@ -1384,3 +1384,26 @@ This workspace has no DuelOdds Supabase env, so no live RPC elapsed timing could
 - `src/swarm/engine/scorecard.ts`: `buildScorecardResponseSchema` now sets `required` to all property keys on every object node for all providers; `includeLimits` only adds `maxLength`/`maxItems`. The response property shape is unchanged.
 - `src/swarm/engine/scorecard.test.ts`: updated the Groq strict schema test and added a per-provider request test (Groq, NVIDIA, OpenRouter, Cloudflare, Cohere, Gemini) that checks `required` lists and the Groq strict schema rules.
 - Read-only slate-date note: `scripts/shadow-swarm/lineFreshness.ts:98-103` (`slateDateFromHeader`) derives each row's slate date from the event `commence` timestamp in UTC and only falls back to `--date`/`options.slateDate` when `commence` is missing.
+
+---
+
+# Shadow Funnel Acceptance + Veto Hard Fail (2026-12-28)
+
+## What changed
+
+- TPS `scripts/shadow-swarm/engineVeto.ts`: `resolveRowEvPercentage` computes EV% from `p_final` + `price_american` when stored EV is missing; `edge_withheld === model_disagrees_market` hard-fails `edge_below_min`; computed negative EV fails via edge gate; missing EV/price still records `skippedChecks: ['edge']`.
+- TPS `scripts/shadow-swarm/proposerShortlist.ts`: partial-math rows stay eligible when code can price them; unpriceable rows drop as `ev_missing` (`ev_unpriceable: missing finite p_final and price_american inputs`).
+- TPS `contracts.ts`, `run.ts`, `types.ts`, `prompts.ts`, `daily.ts`: Critic `risk` rows enter the allowlist and keep caveats; adaptive target (`SHADOW_ADAPTIVE_LEG_COUNT`, default on) resolves to 3/2/1 from approved count and manager selection; consensus adds `requestedLegCount`/`adaptiveLegCount`; pick output adds `legsOffered`/`legsPassed`/`legCountReason`; flag off keeps fixed 3-leg behavior.
+- TPS tests: `engineVeto.test.ts`, `proposerShortlist.test.ts`, `dailyLoop.test.ts`, `shadowSwarm.test.ts` updated with withheld-edge, computed-EV, partial-math, risk, 2-leg, 1-leg, flag-off, and 3-leg regressions.
+- DuelOdds branch `fix/shadow-engine-veto-edge-hard-fail`: `scripts/shadow-engine-veto.ts` computes EV% from `p_final` + American price when stored EV is missing and hard-fails withheld/negative computed EV while retaining missing-input skips; added `scripts/__tests__/shadow-engine-veto-hard-fail.test.ts`.
+- `scripts/shadow-swarm/README.md` updated for the flag, adaptive counts, pick fields, risk rows, partial-math eligibility, and veto hard-fail.
+
+## Checks
+
+- TPS `npm run lint`: exit 0.
+- TPS targeted shadow suites (`engineVeto`, `proposerShortlist`, `dailyLoop`, `shadowSwarm`, `pagedProposerShortlist`, `lineFreshness`, `lineMovement`): 122 passed; 1 failure is a pre-existing baseline failure on HEAD `09f55d52` (`shadowSwarm.test.ts` > `reuses the real seat prompts...` expects `DEFAULT_SEAT_MAX_OUTPUT_TOKENS` 12000 but the mock seat cap is 800; reproduced in a clean HEAD worktree).
+- TPS full `npm run test:unit`: 379 files passed / 39 failed (3,421 passed, 51 failed, 6 skipped); all shadow failures are pre-existing on HEAD `09f55d52` (the baseline `maxTokens` 800-vs-12000, paging 5600-vs-8000, and manager timeout 25000-vs-75000 expectations). DuelOdds tests could not be run locally from this workspace (private repo, no checkout); the added regression file was verified byte-for-byte on the pushed branch.
+
+## Notes
+
+- No schema/migration changes, no Qdrant writes, no deploy, no merge. No changes to the roster, thinking levels, provider profiles, shortlist filters, or the protected `20261010100600_place_delete_bet.sql` / `20261008*` migrations.

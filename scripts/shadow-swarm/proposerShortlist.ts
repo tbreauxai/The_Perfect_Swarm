@@ -16,7 +16,7 @@
 import { parseGameHeaders, type GameHeader } from '../../src/swarm/context/gameHeaders.ts';
 import type { UnifiedGameDossierEntry } from '../../src/swarm/engine/unifiedDossier.ts';
 import type { RowLineFreshness } from '../../src/swarm/tools/marketRowBinding.ts';
-import type { EngineVetoLegResult, ShadowRowMath } from './engineVeto.ts';
+import { resolveRowEvPercentage, type EngineVetoLegResult, type ShadowRowMath } from './engineVeto.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import {
@@ -166,13 +166,13 @@ export function classifyProposerRow(input: ProposerRowClassificationInput): Prop
   if (clean(rowMath.edge_withheld).toLowerCase() === 'model_disagrees_market') {
     return { eligible: false, reason: 'edge_withheld' };
   }
-  const ev = rowMath.ev_percentage;
-  if (typeof ev !== 'number' || !Number.isFinite(ev)) {
-    return { eligible: false, reason: 'ev_missing' };
-  }
   const price = rowMath.price_american;
   if (typeof price !== 'number' || !Number.isFinite(price) || price === 0) {
     return { eligible: false, reason: 'price_missing' };
+  }
+  const ev = resolveRowEvPercentage(rowMath);
+  if (ev === null) {
+    return { eligible: false, reason: 'ev_missing' };
   }
   if (labelOdds(optionText) === null) {
     return { eligible: false, reason: 'label_odds_missing' };
@@ -273,6 +273,8 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
       detail = `skippedChecks=${(engineVeto?.skippedChecks ?? []).join(',')}`;
     } else if (reason === 'edge_withheld') {
       detail = clean(rowMath?.edge_withheld) || undefined;
+    } else if (reason === 'ev_missing') {
+      detail = 'ev_unpriceable: missing finite p_final and price_american inputs';
     } else if (reason === 'market_not_approved' || reason === 'market_mismatch') {
       detail = `row_math.market=${clean(rowMath?.market) || 'missing'}`;
     }

@@ -37,6 +37,8 @@ interface RowMathSpec {
   price_american?: number | null;
   edge_withheld?: string;
   model_spread_a?: number | null;
+  math_status?: string;
+  missing_fields?: string[];
 }
 
 function defaultGames(): GameSpec[] {
@@ -262,11 +264,48 @@ describe('gate-aware proposer shortlist', () => {
     const missing = classifyProposerRow({
       rowId: 'R2',
       optionText: 'ML Home One(-140)',
-      rowMath: { market: 'ML', p_final: 0.6, ev_percentage: Number.NaN, price_american: -140 },
-      engineVeto: { failure: null, skippedChecks: ['edge'] },
+      rowMath: { market: 'ML', p_final: null, ev_percentage: Number.NaN, price_american: -140 },
+      engineVeto: { failure: null, skippedChecks: ['pFinal', 'edge'] },
       freshness: fresh,
     });
     expect(missing).toEqual({ eligible: false, reason: 'ev_missing' });
+  });
+
+  it('keeps partial-math rows playable and computes EV from p_final + price in code', () => {
+    const snapshot = makeSnapshot({
+      rowMath: {
+        ...defaultRowMath(),
+        R2: {
+          market: 'ML',
+          side: 'home',
+          p_final: 0.6,
+          ev_percentage: null,
+          price_american: -140,
+          math_status: 'partial',
+          missing_fields: ['model_signal'],
+        },
+      },
+    });
+    const board = boardFor(snapshot);
+    const shortlist = buildProposerShortlist({ snapshot, boardFreshness: board });
+    expect(shortlist.offeredRowIds).toContain('R2');
+    expect(shortlist.dropped.some((row) => row.rowId === 'R2')).toBe(false);
+    expect(board.engineVetoByRow?.get('R2')).toMatchObject({ failure: null, skippedChecks: [] });
+
+    const computed = classifyProposerRow({
+      rowId: 'R2',
+      optionText: 'ML Home One(-140)',
+      rowMath: {
+        market: 'ML',
+        p_final: 0.6,
+        ev_percentage: null,
+        price_american: -140,
+        math_status: 'partial',
+      },
+      engineVeto: { failure: null, skippedChecks: [] },
+      freshness: board.rows.get('R2')!,
+    });
+    expect(computed).toEqual({ eligible: true });
   });
 
   it('requires finite nonzero price_american and odds in the row label', () => {
@@ -327,10 +366,26 @@ describe('gate-aware proposer shortlist', () => {
     });
     const edgeBoard = boardFor(edgeMissing);
     const edgeShortlist = buildProposerShortlist({ snapshot: edgeMissing, boardFreshness: edgeBoard });
-    expect(edgeShortlist.offeredRowIds).not.toContain('R2');
-    expect(edgeShortlist.dropped).toContainEqual({
+    // Partial row with p_final + price: EV is computed in code and the row stays playable.
+    expect(edgeShortlist.offeredRowIds).toContain('R2');
+    expect(edgeShortlist.dropped.some((row) => row.rowId === 'R2')).toBe(false);
+
+    const unpriceable = makeSnapshot({
+      rowMath: {
+        ...defaultRowMath(),
+        R2: { ...defaultRowMath().R2, p_final: null, ev_percentage: null },
+      },
+    });
+    const unpriceableBoard = boardFor(unpriceable);
+    const unpriceableShortlist = buildProposerShortlist({
+      snapshot: unpriceable,
+      boardFreshness: unpriceableBoard,
+    });
+    expect(unpriceableShortlist.offeredRowIds).not.toContain('R2');
+    expect(unpriceableShortlist.dropped).toContainEqual({
       rowId: 'R2',
       reason: 'ev_missing',
+      detail: 'ev_unpriceable: missing finite p_final and price_american inputs',
     });
     const skippedEdge = classifyProposerRow({
       rowId: 'R2',

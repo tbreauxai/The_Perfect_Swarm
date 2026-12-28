@@ -71,6 +71,30 @@ export interface CriticContractResult {
 export const SHADOW_NO_APPROVED_ROWS_REASON = 'No Critic-approved rows are available; NO_PLAY.';
 export const SHADOW_DAILY_PARLAY_LEGS = 3;
 export const SHADOW_INSUFFICIENT_APPROVED_LEGS = 'insufficient_approved_legs';
+export const SHADOW_ADAPTIVE_LEG_COUNT_ENV = 'SHADOW_ADAPTIVE_LEG_COUNT';
+export const SHADOW_ADAPTIVE_LEG_COUNT_REASON = 'adaptive_leg_count';
+
+/** Default on for the shadow path; explicit 0/false/off/no keeps the legacy 3-leg requirement. */
+export function isShadowAdaptiveLegCountEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const raw = env[SHADOW_ADAPTIVE_LEG_COUNT_ENV];
+  if (raw === undefined || String(raw).trim() === '') return true;
+  return !/^(?:0|false|off|no)$/i.test(String(raw).trim());
+}
+
+/** Drops the target leg count to the approved row count (minimum 1) when adaptive is on. */
+export function resolveAdaptiveTargetLegCount(params: {
+  requestedLegs?: number | null;
+  approvedRowCount: number;
+  adaptiveEnabled: boolean;
+}): number | null {
+  const requested = params.requestedLegs;
+  if (typeof requested !== 'number' || !Number.isFinite(requested) || requested <= 0) return null;
+  const base = Math.floor(requested);
+  if (!params.adaptiveEnabled || params.approvedRowCount <= 0) return base;
+  return Math.max(1, Math.min(base, params.approvedRowCount));
+}
 
 export interface ManagerRejectedPick {
   row: string | null;
@@ -85,7 +109,7 @@ export interface ManagerContractResult {
   selectedLegCount: number;
   selectedRowIds: string[];
   targetLegCount: number | null;
-  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | null;
+  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | 'adaptive_leg_count' | null;
   rejectedPicks: ManagerRejectedPick[];
   rejectedPickIds: ManagerRejectedPick[];
   consensusClaimRejected: boolean;
@@ -110,7 +134,7 @@ export const MANAGER_WIN_PROBABILITY_INSTRUCTION =
 /** Prompt rule shared by the single-call and paged shadow Manager. */
 export function buildManagerTargetLegInstruction(targetLegs: number): string {
   const count = Math.max(1, Math.floor(targetLegs));
-  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. Only rows listed under Critic-approved rows are pickable; never pick a row from the full board unless it is in that list. ${MANAGER_WIN_PROBABILITY_INSTRUCTION} If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
+  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason; a Critic risk-flagged row is pickable, and its risk caveat must stay in the leg reason. Only rows listed under Critic-approved rows are pickable; never pick a row from the full board unless it is in that list. ${MANAGER_WIN_PROBABILITY_INSTRUCTION} If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
 }
 
 function rowNumber(row: string): number {
@@ -453,7 +477,7 @@ export function reviseCriticLineMovementVerdicts(params: {
       check.status === 'stale_line_age_unavailable' ||
       check.status === 'stale_line_mismatch' ||
       check.status === 'stale_line_missing';
-    if (forcedVetoStatus && verdict === 'approve') {
+    if (forcedVetoStatus && (verdict === 'approve' || verdict === 'risk')) {
       const staleNote = STALE_LINE_NOTE[check.status] || check.reason || note;
       changed = true;
       adjustments.push({
@@ -498,7 +522,9 @@ export function reviseCriticLineMovementVerdicts(params: {
     return entry;
   });
   if (!changed) return { scorecard: card, changed: false, adjustments: [] };
-  const approved = verdicts.filter((entry: any) => entry?.verdict === 'approve').length;
+  const approved = verdicts.filter(
+    (entry: any) => entry?.verdict === 'approve' || entry?.verdict === 'risk'
+  ).length;
   const nextCard: any = {
     ...card,
     verdicts,
@@ -763,7 +789,9 @@ export function validateCriticVerdicts(params: {
 /** Converts the Critic's verdict scorecard into the internal allowlist/veto shape. */
 export function criticVerdictCardToScorecard(verdictCard: any): any {
   const verdicts = Array.isArray(verdictCard?.verdicts) ? verdictCard.verdicts : [];
-  const approved = verdicts.filter((entry: any) => entry?.verdict === 'approve');
+  const approved = verdicts.filter(
+    (entry: any) => entry?.verdict === 'approve' || entry?.verdict === 'risk'
+  );
   const picks = approved.map((entry: any) => ({
     row: String(entry.row || '').toUpperCase(),
     note: String(entry.note || '').slice(0, CRITIC_VERDICT_NOTE_MAX_CHARS),
@@ -1220,6 +1248,8 @@ export function enforceManagerContract(params: {
   overlapCount: number;
   targetLegs?: number;
   approvedNotes?: Map<string, string>;
+  /** When true, fewer manager-returned legs than target can reduce the target instead of no-play. */
+  adaptiveLegCount?: boolean;
   /** App-level calibration fit from restored observations; null/omitted = calibration_unavailable. */
   calibrationFit?: CalibrationFit | null;
   calibrationSportKey?: string;
@@ -1227,7 +1257,7 @@ export function enforceManagerContract(params: {
   const { result, rowMap, criticBlanketVeto, overlapCount } = params;
   const approvedRowIds = sortRows(params.approvedRowIds.map((row) => row.toUpperCase()));
   const approvedSet = new Set(approvedRowIds);
-  const targetLegCount =
+  let targetLegCount =
     typeof params.targetLegs === 'number' && Number.isFinite(params.targetLegs) && params.targetLegs > 0
       ? Math.floor(params.targetLegs)
       : null;
@@ -1344,6 +1374,16 @@ export function enforceManagerContract(params: {
             result.pass = true;
             result.status = 'no_play';
             result.reason = unapprovedPickNoPlayReason(rejectedPicks, targetLegCount, selected.length);
+          } else if (
+            selected.length > 0 &&
+            selected.length < targetLegCount &&
+            params.adaptiveLegCount === true
+          ) {
+            targetLegCount = selected.length;
+            legCountReason = SHADOW_ADAPTIVE_LEG_COUNT_REASON;
+            result.wageringPass = false;
+            result.pass = false;
+            if (result.status === 'no_play') result.status = 'ok';
           }
         }
       }

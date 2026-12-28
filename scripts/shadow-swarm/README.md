@@ -65,6 +65,7 @@ API keys found inside the snapshot are stripped.
 - Optional fallbacks used by the existing resolver when keys exist: `COHERE_API_KEY`,
   `NVIDIA_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` (or `CLOUDFLARE_WORKERS_AI_TOKEN` / `CF_ACCOUNT_ID`)
 - `JUDGMENT_SCHEMA_V2` — optional; when `1`/`true`, the live `scorecardV2()` path is used (default off, v1 `edge`)
+- `SHADOW_ADAPTIVE_LEG_COUNT` — optional; default on. When fewer than 3 approved legs pass, the Manager target and lock adapt 3 -> 2 -> 1 with `legCountReason: "adaptive_leg_count"`. Set `0`/`false`/`off`/`no` to keep the fixed 3-leg requirement.
 - `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` — optional; used read-only by `compare` (and auto-compare after `pick`) to look up the actual same-day swarm bet/recommendation. Missing keys record `skipped_lookup_error` in `comparison.json`; the shadow pick is still locked.
 
 No deployed swarm API credentials are needed or read. Supabase is read for the post-lock
@@ -236,9 +237,12 @@ computed contra-steam against the picked side (`isFreshContraSteamMovement` from
 report uses), the moneyline `pFinal` floor, and the dynamic edge hurdle from
 `enginePolicy.ts` (`baseMinEdgeForMarket`, `computeDynamicEdgeHurdle`, `edgeGate`). Failures return
 the named no-play reason (`stale_leg_line`, `contra_steam_leg`, `p_final_below_min`,
-`edge_below_min`, and the other engine edge reasons). Missing `pFinal` or edge input skips only that
-check and records the same field name as DuelOdds, `skippedChecks: ["pFinal"]` or `["edge"]`, on
-the leg in `pick.json` and comparison output. Proposer and Critic prompts carry the precomputed
+`edge_below_min`, and the other engine edge reasons). An `edge_withheld === model_disagrees_market`
+row hard-fails `edge_below_min` even when its EV or pFinal is missing or positive. When
+`ev_percentage` is missing, EV% is computed from `p_final` and the American price; a computed
+negative EV hard-fails `edge_below_min`. Only a row that truly cannot be priced (`p_final` or
+price missing) skips the edge check and records the same field name as DuelOdds,
+`skippedChecks: ["pFinal"]` or `["edge"]`, on the leg in `pick.json` and comparison output. Proposer and Critic prompts carry the precomputed
 engine result instead of restating thresholds; the Critic guard vetoes rows with an engine veto
 failure. Stale, undated, or unavailable dossier `Steam:` text and the manager
 `isSteamMove`/`steamDirection` flags never veto a pick without fresh computed steam movement.
@@ -259,7 +263,8 @@ A row is offered only when all of these hold:
 - `row_math.market` is an approved market (`h2h`/`moneyline`, `spread`, or `total`) and matches the
   row label market.
 - `edge_withheld` is not `model_disagrees_market`.
-- `ev_percentage` is finite and used as percentage points (never multiplied by 100).
+- `ev_percentage` is finite and used as percentage points (never multiplied by 100), or it can be
+  computed in code from `p_final` and `price_american`; a row that truly cannot be priced is dropped.
 - `price_american` is finite and nonzero, and the row label carries American odds.
 - `engineVeto` has no failure, and `skippedChecks` holds only `pFinal`.
 - The row is not stale under the shared freshness contract.
@@ -268,8 +273,9 @@ A row is offered only when all of these hold:
 
 Every gate-passing row is offered; there is no row cap. Dropped rows record
 `{ rowId, reason, detail? }` (`market_not_approved`, `market_mismatch`, `edge_withheld`,
-`ev_missing`, `price_missing`, `label_odds_missing`, `engine_veto`, `skipped_check_not_pFinal`,
-`stale_line`, `row_math_missing`).
+`ev_missing` with detail `ev_unpriceable: missing finite p_final and price_american inputs`,
+`price_missing`, `label_odds_missing`, `engine_veto`, `skipped_check_not_pFinal`, `stale_line`,
+`row_math_missing`).
 
 When `row_math` is absent, the shortlist is bypassed (`bypassed: true`,
 `bypassReason: 'row_math_missing'`) and the legacy full slate is kept so raw requests and existing
@@ -401,8 +407,8 @@ and no timed 30-minute retry.
   Failed critic attempts record `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report,
   attempts, and errors; the final critic seat records `answeredBy`, `triedCriticSeats[]`, and
   `providerFailures[]`, with `errorCode: all_providers_exhausted` when every provider is exhausted.
-- Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
-  A veto/risk note must cite a specific defect in that row; slate-level caution does not veto
+- Critic `approve` and `risk` verdicts enter the Manager allowlist; `veto` rows are rejected. A
+  `risk` row keeps its caveat in the pick reasoning and prompts. A veto/risk note must cite a specific defect in that row; slate-level caution does not veto
   rows individually. A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY
   with the explicit reason `No Critic-approved rows are available; NO_PLAY.` when the Manager did
   not try to pick rejected rows, and `consensus.criticBlanketVeto` is recorded with
@@ -414,7 +420,11 @@ and no timed 30-minute retry.
   Market price/line source before Steam/Divergence/As-of, and keeps every snapshot price segment
   (`ML`, `SPR`, `TOT`, Open/Current) instead of only the first segment.
 - Manager makes one final decision with the target leg count (3 for the shadow daily parlay; parsed
-  from the task when `>= 3`, or passed by the CLI). The Manager response schema and prompt require
+  from the task when `>= 3`, or passed by the CLI). With `SHADOW_ADAPTIVE_LEG_COUNT` on (default),
+  the target is `min(requestedLegs, approvedRowCount)` after Critic approval, so 2 approved rows lock
+  a 2-leg pick and 1 approved row locks a 1-leg pick with `legCountReason: "adaptive_leg_count"`;
+  rejected unapproved Manager picks still fail as `manager_unapproved_pick`. With the flag off, the
+  fixed 3-leg requirement remains. The Manager response schema and prompt require
   one top-level `winProbability` (0 to 1): its honest estimate that the selected parlay wins (not
   confidence; `null` when passing). The single-call and paged Manager prompts include that short
   instruction. The Manager prompt receives the exact same
@@ -432,12 +442,15 @@ and no timed 30-minute retry.
   reasoning or components. If rejected unapproved picks leave fewer legs than the target, the
   result is a named `manager_unapproved_pick` NO_PLAY (remaining legs stay recorded in `picks` and
   `consensus.managerSelectedRowIds`; `consensus.noPlayCause` is `manager_unapproved_pick`), not a
-  silent short ticket. If fewer approved rows exist than the target, the result is a named
-  `insufficient_approved_legs: N approved row(s) available; 3 legs required` NO_PLAY instead of a
+  silent short ticket. If fewer approved rows exist than the target (only possible with adaptive
+  count off or zero approved rows), the result is a named
+  `insufficient_approved_legs: N approved row(s) available; <target> legs required` NO_PLAY instead of a
   silent pass. After the contract, stored Manager summary/analysis/reasoning, pick reasons, and
   components name only the legs that remain (rejected row ids are scrubbed or rows/insights are
   dropped). `consensus` records `approvedRowCount`, `managerSelectedLegCount`,
-  `managerSelectedRowIds`, `targetLegCount`, `legCountReason`, and `rejectedPickIds`.
+  `managerSelectedRowIds`, `targetLegCount`, `requestedLegCount`, `adaptiveLegCount`,
+  `legCountReason`, and `rejectedPickIds`. The locked pick and no-play pick output also record
+  `legsOffered`, `legsPassed`, and `legCountReason`.
 - Zero or low proposer row overlap is a normal outcome and is never an `errors[]` entry. The
   report exposes `consensus` with `overlap`, `level` (`none`/`low`/`full`), and `reason`. The
   Manager may pick any Critic-approved row, even when every approved row comes from one proposer,
@@ -508,8 +521,8 @@ One JSON file per run in `--out`, named
 - `consensus`: `{ overlap, overlapRows, a1Rows, a2Rows, level, reason, approvedRowIds,
   approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, criticVerdictCounts,
   criticBlanketVetoReasonCounts, criticLineGuardAdjustments, approvedRowCount,
-  managerSelectedLegCount, managerSelectedRowIds, targetLegCount, legCountReason,
-  rejectedPickIds (array of `{ row, reason }`), managerOutcome, noPlayCause
+  managerSelectedLegCount, managerSelectedRowIds, targetLegCount, requestedLegCount,
+  adaptiveLegCount, legCountReason, rejectedPickIds (array of `{ row, reason }`), managerOutcome, noPlayCause
   (`no_approved_rows`/`insufficient_approved_legs`/`manager_unapproved_pick`/`manager_pass`),
   noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
   proposer scorecards were valid; zero/low overlap is a structured outcome, not an error
@@ -589,7 +602,7 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
 ```
 
 - Runs exactly one snapshot through the real shadow seats with the current lessons in context.
-- Builds one locked pick from the guarded manager result: exactly 3 unique legs from 3 distinct events,
+- Builds one locked pick from the guarded manager result: unique legs from distinct events (3 legs by default, adapting to 2 or 1 when fewer approved legs pass with `SHADOW_ADAPTIVE_LEG_COUNT` on),
   each with its original slate option text, market/selection/line, original American and decimal
   odds, event/matchup, pick reason, stake (manager `metadata.stakeUnits`, default `1`), confidence
   (manager `metadata.confidence`, or scorecard average, default `0.5`; never treated as a win
@@ -609,7 +622,7 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   Qdrant and Supabase before the run (app namespace `duelodds`, override with
   `SHADOW_CALIBRATION_APP_ID`). Calibration does not change staking, odds maths or leg selection.
 - If the run failed, the manager passed/`no_play`, the Manager output has no stated win
-  probability in 0..1, there are not exactly 3 picks, a row is unknown,
+  probability in 0..1, there are not exactly the target picks (3 by default), a row is unknown,
   a row is duplicated, two legs resolve to the same canonical event id + market + selection
   (duplicate leg, ignoring case/whitespace), or two legs are from the same event, the record is
   written with `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool
@@ -799,7 +812,7 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
    npm run shadow:swarm -- pick --snapshot <slate-snapshot.json> --date 2026-12-17 \
      --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
    ```
-   This writes `shadow-runs/2026-12-17/pick.json` (locked, 3 legs or no-play) plus the run report,
+   This writes `shadow-runs/2026-12-17/pick.json` (locked, 3 legs by default or adaptive 2/1, or no-play) plus the run report,
    appends the pick entry to the lessons log, and then writes `comparison.json` (post-lock actual
    swarm comparison; skipped clearly if the actual swarm did not run). Once present, `pick.json`
    is never overwritten.
