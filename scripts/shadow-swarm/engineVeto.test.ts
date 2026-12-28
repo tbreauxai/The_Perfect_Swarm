@@ -291,22 +291,62 @@ describe('shadow pick engine veto rules', () => {
     expect(lowEdgeStillChecked.noPlayReason).toContain('edge_below_min: R1');
   });
 
-  it('missing edge input skips only that check and marks the leg', () => {
-    const missingEdge = lockPick(makeSnapshot({ rowMath: rowMath({ R2: { ev_percentage: null } }) }));
-    expect(missingEdge.status).toBe('locked');
-    expect(missingEdge.legs[1]!.skippedChecks).toEqual(['edge']);
-
-    const missingBoth = lockPick(
-      makeSnapshot({ rowMath: rowMath({ R2: { p_final: null, ev_percentage: null } }) })
+  it('computes EV from p_final + price when ev_percentage is missing, and hard-fails negative computed EV', () => {
+    const computedPass = lockPick(
+      makeSnapshot({ rowMath: rowMath({ R2: { ev_percentage: null, p_final: 0.64 } }) })
     );
-    expect(missingBoth.status).toBe('locked');
-    expect(missingBoth.legs[1]!.skippedChecks).toEqual(['pFinal', 'edge']);
+    expect(computedPass.status).toBe('locked');
+    expect(computedPass.legs[1]!.skippedChecks).toBeUndefined();
+
+    const computedFail = lockPick(
+      makeSnapshot({ rowMath: rowMath({ R2: { ev_percentage: null, p_final: 0.61 } }) })
+    );
+    expect(computedFail.status).toBe('no_play');
+    expect(computedFail.noPlayReason).toContain('edge_below_min: R2');
+
+    const computedNegative = lockPick(
+      makeSnapshot({ rowMath: rowMath({ R1: { ev_percentage: null, p_final: 0.4 } }) })
+    );
+    expect(computedNegative.status).toBe('no_play');
+    expect(computedNegative.noPlayReason).toContain('edge_below_min: R1');
 
     const lowPFinalStillChecked = lockPick(
       makeSnapshot({ rowMath: rowMath({ R2: { ev_percentage: null, p_final: 0.45 } }) })
     );
     expect(lowPFinalStillChecked.status).toBe('no_play');
     expect(lowPFinalStillChecked.noPlayReason).toContain('p_final_below_min: R2 pFinal=0.45');
+  });
+
+  it('missing edge inputs still skip only that check and mark the leg', () => {
+    const missingBoth = lockPick(
+      makeSnapshot({ rowMath: rowMath({ R2: { p_final: null, ev_percentage: null } }) })
+    );
+    expect(missingBoth.status).toBe('locked');
+    expect(missingBoth.legs[1]!.skippedChecks).toEqual(['pFinal', 'edge']);
+    expect(missingBoth.legs[0]!.skippedChecks).toBeUndefined();
+  });
+
+  it('hard-fails edge_withheld model_disagrees_market instead of skipping edge', () => {
+    const withheldWithMissingInputs = lockPick(
+      makeSnapshot({
+        rowMath: rowMath({
+          R2: { edge_withheld: 'model_disagrees_market', p_final: null, ev_percentage: null },
+        }),
+      })
+    );
+    expect(withheldWithMissingInputs.status).toBe('no_play');
+    expect(withheldWithMissingInputs.noPlayReason).toContain('edge_below_min: R2');
+    expect(withheldWithMissingInputs.legs).toEqual([]);
+
+    const withheldWithPositiveEv = lockPick(
+      makeSnapshot({
+        rowMath: rowMath({
+          R2: { edge_withheld: 'model_disagrees_market', p_final: 0.61, ev_percentage: 4.2 },
+        }),
+      })
+    );
+    expect(withheldWithPositiveEv.status).toBe('no_play');
+    expect(withheldWithPositiveEv.noPlayReason).toContain('edge_below_min: R2');
   });
 
   it('keeps skippedChecks in comparison output and keeps the pick locked before comparison', async () => {
@@ -322,7 +362,9 @@ describe('shadow pick engine veto rules', () => {
     ).rejects.toThrow();
     expect(fetchFn).not.toHaveBeenCalled();
 
-    const snapshot = makeSnapshot({ rowMath: rowMath({ R1: { p_final: null }, R2: { ev_percentage: null } }) });
+    const snapshot = makeSnapshot({
+      rowMath: rowMath({ R1: { p_final: null }, R2: { p_final: null, ev_percentage: null } }),
+    });
     const pick = lockPick(snapshot);
     expect(pick.status).toBe('locked');
     const { pickPath } = await lockDailyPick({ runsDir, date: DATE, pick });
@@ -338,9 +380,9 @@ describe('shadow pick engine veto rules', () => {
     expect(fetchFn).not.toHaveBeenCalled();
     expect(comparison.lockedPickUnmodified).toBe(true);
     expect(comparison.shadowPick.legs[0]!.skippedChecks).toEqual(['pFinal']);
-    expect(comparison.shadowPick.legs[1]!.skippedChecks).toEqual(['edge']);
+    expect(comparison.shadowPick.legs[1]!.skippedChecks).toEqual(['pFinal', 'edge']);
     expect(comparison.legComparison.shadowOnly[0]!.skippedChecks).toEqual(['pFinal']);
-    expect(comparison.legComparison.shadowOnly[1]!.skippedChecks).toEqual(['edge']);
+    expect(comparison.legComparison.shadowOnly[1]!.skippedChecks).toEqual(['pFinal', 'edge']);
     expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
   });
 });

@@ -40,7 +40,7 @@ import {
 export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
   'Do not choose picks or row ids. The server enumerates the cited rows; return exactly one verdict per enumerated row in the same order. ' +
-  'Each verdict is "approve", "veto", or "risk", plus a short note; only "approve" lets the Manager use that row. ' +
+  'Each verdict is "approve", "veto", or "risk", plus a short note; "approve" and "risk" let the Manager use that row, with a risk row keeping its caveat. ' +
   'Never invent rows or numbers. A veto or risk note MUST cite a specific defect in that row; general slate-level caution is not a defect in a row and must not veto each row. ' +
   'A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto. ' +
   'Judge line movement ONLY between the row placed line (label) and the line check snapshot source; never use outside or live lines not in the prompt. ' +
@@ -363,7 +363,7 @@ Reply with ONE JSON object and nothing else:
 Rules:
 - verdicts MUST contain exactly ${taskEntries.length} entries: the rows ${rowIds.join(', ') || 'none'}, in the exact same order.
 - Do NOT add rows, omit rows, duplicate rows, or reorder rows.
-- verdict is one of "approve", "veto", "risk"; only "approve" rows are allowed for the Manager.
+- verdict is one of "approve", "veto", "risk"; "approve" and "risk" rows are allowed for the Manager, and a risk row keeps its caveat.
 - note is a short string (max 120 chars) for each row.
 - Do not emit "picks", "row_risks", or other fields.
 JSON only.`;

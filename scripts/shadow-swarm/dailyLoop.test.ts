@@ -1205,7 +1205,8 @@ describe('daily pick lock', () => {
     const lessons = await loadLessonsDocument(lessonsPath);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
 
-    // Only two legs.
+    // Flag off keeps the legacy 3-leg requirement when only two legs are returned.
+    vi.stubEnv('SHADOW_ADAPTIVE_LEG_COUNT', '0');
     handlers.manager = () =>
       JSON.stringify({
         ...DAILY_MANAGER_CARD,
@@ -1912,7 +1913,7 @@ describe('audit and lessons updates', () => {
     expect(lessonsText).not.toContain('Brier 0.3844');
   });
 
-  it('Manager leg count: 3 approved rows lock 3 legs; 9 approved rows trim to 3; 2 approved rows give the named insufficient reason', async () => {
+  it('Manager leg count: 3 approved rows lock 3 legs; 9 approved rows trim to 3; 2 approved rows adapt to a 2-leg lock', async () => {
     const snapshot = adaptShadowSnapshot(makeRawRequest());
 
     handlers.a1 = () => JSON.stringify(A1_CARD);
@@ -2014,27 +2015,195 @@ describe('audit and lessons updates', () => {
         summary: 'Only two approved legs exist.',
       });
     const twoReport = await runDailySwarm(snapshot, { runId: 'run-legs-2' });
-    expect(twoReport.finalStatus).toBe('no_play');
+    expect(twoReport.finalStatus).toBe('ok');
     expect(twoReport.errors).toEqual([]);
     expect(twoReport.consensus).toMatchObject({
+      approvedRowCount: 2,
+      managerSelectedLegCount: 2,
+      managerSelectedRowIds: ['R1', 'R4'],
+      targetLegCount: 2,
+      requestedLegCount: 3,
+      adaptiveLegCount: true,
+      legCountReason: 'adaptive_leg_count',
+      noPlayCause: null,
+    });
+    expect((twoReport.finalManagerResult as any).picks).toHaveLength(2);
+    expect((twoReport.finalManagerResult as any).picks.map((pick: any) => pick.row)).toEqual(['R1', 'R4']);
+    const twoPick = lockDailyPickForTest({ report: twoReport, snapshot, date: DATE, lessons: null });
+    expect(twoPick.status).toBe('locked');
+    expect(twoPick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4']);
+    expect(twoPick.parlay.legCount).toBe(2);
+    expect(twoPick.legsOffered).toBe(2);
+    expect(twoPick.legsPassed).toBe(2);
+    expect(twoPick.legCountReason).toContain('adaptive_leg_count');
+    expect(twoPick.legCountReason).toContain('requested 3, adaptive target 2');
+  });
+
+  it('SHADOW_ADAPTIVE_LEG_COUNT=0 keeps the 3-leg requirement and the named insufficient reason for 2 approved rows', async () => {
+    vi.stubEnv('SHADOW_ADAPTIVE_LEG_COUNT', '0');
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R4', note: 'line value' },
+        ],
+        parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+      });
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...A2_CARD,
+        picks: [{ row: 'R4', note: 'market value' }],
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'clean; injury risk' },
+          { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: [
+          { row: 'R1', reason: 'home form edge' },
+          { row: 'R4', reason: 'line value' },
+        ],
+        summary: 'Only two approved legs exist.',
+      });
+    const report = await runDailySwarm(snapshot, { runId: 'run-legs-2-flag-off' });
+    expect(report.finalStatus).toBe('no_play');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
       approvedRowCount: 2,
       managerSelectedLegCount: 0,
       managerSelectedRowIds: [],
       targetLegCount: 3,
+      requestedLegCount: 3,
+      adaptiveLegCount: false,
       legCountReason: 'insufficient_approved_legs',
       noPlayCause: 'insufficient_approved_legs',
     });
-    expect(twoReport.consensus?.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
-    expect(twoReport.finalManagerResult).toMatchObject({
-      status: 'no_play',
-      wageringPass: true,
-      pass: true,
-      picks: [],
-      reason: expect.stringContaining('insufficient_approved_legs: 2 approved row(s) available; 3 legs required'),
+    expect(report.consensus?.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
+    expect(pick.legsOffered).toBe(2);
+    expect(pick.legsPassed).toBe(0);
+  });
+
+  it('SHADOW_ADAPTIVE_LEG_COUNT default on locks a 1-leg ticket when one row is approved and records offered/passed/reason', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: [{ row: 'R1', note: 'home form edge' }],
+        parlay: { rows: ['R1'], targetFit: 'in' },
+      });
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...A2_CARD,
+        picks: [{ row: 'R1', note: 'market value' }],
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [{ row: 'R1', verdict: 'approve', note: 'clean; injury risk' }],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: [{ row: 'R1', reason: 'Home form edge' }],
+        summary: 'Only one approved leg.',
+      });
+    const report = await runDailySwarm(snapshot, { runId: 'run-legs-1' });
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      approvedRowCount: 1,
+      managerSelectedLegCount: 1,
+      managerSelectedRowIds: ['R1'],
+      targetLegCount: 1,
+      requestedLegCount: 3,
+      adaptiveLegCount: true,
+      legCountReason: 'adaptive_leg_count',
+      noPlayCause: null,
     });
-    const twoPick = lockDailyPickForTest({ report: twoReport, snapshot, date: DATE, lessons: null });
-    expect(twoPick.status).toBe('no_play');
-    expect(twoPick.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1']);
+    expect(pick.parlay.legCount).toBe(1);
+    expect(pick.legsOffered).toBe(1);
+    expect(pick.legsPassed).toBe(1);
+    expect(pick.legCountReason).toContain('adaptive_leg_count');
+    expect(pick.legCountReason).toContain('requested 3, adaptive target 1');
+  });
+
+  it('adaptive leg count also drops to 2 legs when the Manager returns only 2 of 3 approved rows', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    handlers.a1 = () => JSON.stringify(A1_CARD);
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = () => JSON.stringify(CRITIC_CARD);
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: DAILY_MANAGER_CARD.picks.slice(0, 2),
+        summary: 'Only two legs passed Manager review.',
+      });
+    const report = await runDailySwarm(snapshot, { runId: 'run-legs-adaptive-manager-two' });
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      approvedRowCount: 3,
+      managerSelectedLegCount: 2,
+      managerSelectedRowIds: ['R1', 'R4'],
+      targetLegCount: 2,
+      requestedLegCount: 3,
+      adaptiveLegCount: true,
+      legCountReason: 'adaptive_leg_count',
+    });
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4']);
+    expect(pick.parlay.legCount).toBe(2);
+    expect(pick.legsOffered).toBe(3);
+    expect(pick.legsPassed).toBe(2);
+    expect(pick.legCountReason).toContain('adaptive_leg_count');
+  });
+
+  it('keeps Critic risk rows usable and preserves the risk caveat in the locked pick reasoning', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    handlers.a1 = () => JSON.stringify(A1_CARD);
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'risk', note: 'injury risk on starter' },
+          { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+          { row: 'R7', verdict: 'approve', note: 'roster edge; goalie risk' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    const report = await runDailySwarm(snapshot, { runId: 'run-risk-row-usable' });
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      approvedRowCount: 3,
+      managerSelectedLegCount: 3,
+      targetLegCount: 3,
+      criticVerdictCounts: { approve: 2, veto: 0, risk: 1 },
+    });
+    expect(report.consensus?.approvedRowIds).toContain('R1');
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect(pick.reasoning).toContain('injury risk on starter');
+    expect(pick.legsOffered).toBe(3);
+    expect(pick.legsPassed).toBe(3);
+    expect(pick.legCountReason).toContain('leg_count');
   });
 
   it('replay regression: Manager names unapproved R165 plus two approved rows; records rejection, keeps two legs, and scrubs R165 from reasoning/components', async () => {

@@ -810,8 +810,8 @@ describe('shadow swarm run', () => {
       a2Rows: ['R1'],
       level: 'low',
       reason: 'low_proposer_row_overlap',
-      approvedRowIds: ['R1'],
-      approvedRowsByProposer: { a1Only: [], a2Only: [], both: ['R1'] },
+      approvedRowIds: ['R1', 'R5'],
+      approvedRowsByProposer: { a1Only: ['R5'], a2Only: [], both: ['R1'] },
       managerOutcome: 'ok',
     });
     const criticPrompt = calls.critic[0]!.prompt;
@@ -1148,8 +1148,8 @@ describe('shadow swarm run', () => {
         verdicts: [
           { row: 'R1', verdict: 'veto', note: 'heavy chalk risk' },
           { row: 'R2', verdict: 'veto', note: 'bare-exception risk' },
-          { row: 'R5', verdict: 'risk', note: 'totals variance' },
-          { row: 'R6', verdict: 'risk', note: 'injury risk' },
+          { row: 'R5', verdict: 'veto', note: 'totals variance' },
+          { row: 'R6', verdict: 'veto', note: 'injury risk' },
         ],
       });
     handlers.manager = () =>
@@ -1169,7 +1169,7 @@ describe('shadow swarm run', () => {
       approvedRowIds: [],
       managerOutcome: 'no_play',
       noPlayCause: 'no_approved_rows',
-      criticVerdictCounts: { approve: 0, veto: 2, risk: 2 },
+      criticVerdictCounts: { approve: 0, veto: 4, risk: 0 },
       criticBlanketVetoReasonCounts: {
         heavy_chalk: 1,
         bare_exception: 1,
@@ -2179,8 +2179,8 @@ describe('shadow swarm run', () => {
       a2Rows: ['R9'],
       level: 'none',
       reason: 'no_shared_proposer_rows',
-      approvedRowIds: ['R1', 'R9'],
-      approvedRowsByProposer: { a1Only: ['R1'], a2Only: ['R9'], both: [] },
+      approvedRowIds: ['R1', 'R5', 'R9'],
+      approvedRowsByProposer: { a1Only: ['R1', 'R5'], a2Only: ['R9'], both: [] },
       managerOutcome: 'ok',
       noPlayCause: null,
       noPlayReason: null,
@@ -2256,7 +2256,7 @@ describe('shadow swarm run', () => {
         seat: 'critic',
         verdicts: [
           { row: 'R1', verdict: 'veto', note: 'injury risk' },
-          { row: 'R5', verdict: 'risk', note: 'totals variance' },
+          { row: 'R5', verdict: 'veto', note: 'totals variance' },
           { row: 'R9', verdict: 'veto', note: 'market variance' },
         ],
       });
@@ -2309,7 +2309,14 @@ describe('shadow swarm run', () => {
   it('enforces Critic approval/veto: drops unapproved Manager picks and rejects a misbound Manager label', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
-    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD); // approves R1 only
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' },
+          { row: 'R5', verdict: 'veto', note: 'totals variance' },
+        ],
+      }); // approves R1 only
     handlers.manager = () =>
       JSON.stringify({
         ...DOSSIER_MANAGER_CARD,

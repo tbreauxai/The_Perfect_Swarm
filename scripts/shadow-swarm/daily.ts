@@ -87,6 +87,12 @@ export interface ShadowLockedPick {
   probabilityCalibration?: ProbabilityCalibrationResult | null;
   legs: ShadowPickLeg[];
   parlay: { legCount: number; decimalOdds: number | null; americanOdds: number | null };
+  /** Legs offered to the Manager (Critic-approved/risk rows, or manager picks when no consensus). */
+  legsOffered?: number;
+  /** Legs that passed Manager/line/engine checks and locked. */
+  legsPassed?: number;
+  /** Why the final leg count came out as it did (adaptive or full count). */
+  legCountReason?: string;
   lessonCitations: ShadowLessonCitation[];
   lessonsApplied: ShadowLessonApplied[];
   lessonsHash: string | null;
@@ -600,7 +606,23 @@ function criticNotesByRow(report: ShadowRunReport): Map<string, string> {
     if (!Array.isArray(source)) continue;
     for (const entry of source) {
       if (!entry || typeof entry !== 'object') continue;
-      if (entry.verdict !== 'approve' && entry.verdict !== undefined) continue;
+      if (entry.verdict !== 'approve' && entry.verdict !== 'risk' && entry.verdict !== undefined) continue;
+      const row = String(entry.row || '').trim().toUpperCase();
+      const note = String(entry.note || entry.reason || '').replace(/\s+/g, ' ').trim();
+      if (row && note && !notes.has(row)) notes.set(row, note);
+    }
+  }
+  return notes;
+}
+
+function criticRiskNotesByRow(report: ShadowRunReport): Map<string, string> {
+  const notes = new Map<string, string>();
+  const criticSeat = report.seats.find((seat) => seat.seat === 'critic');
+  const sources = [criticSeat?.rawVerdicts, (criticSeat?.parsedJson as any)?.verdicts];
+  for (const source of sources) {
+    if (!Array.isArray(source)) continue;
+    for (const entry of source) {
+      if (!entry || typeof entry !== 'object' || entry.verdict !== 'risk') continue;
       const row = String(entry.row || '').trim().toUpperCase();
       const note = String(entry.note || entry.reason || '').replace(/\s+/g, ' ').trim();
       if (row && note && !notes.has(row)) notes.set(row, note);
@@ -625,7 +647,8 @@ function buildReasoningFromLegs(legs: ShadowPickLeg[], criticNotes: Map<string, 
 function selectPickReasoning(
   manager: any,
   legs: ShadowPickLeg[],
-  criticNotes: Map<string, string>
+  criticNotes: Map<string, string>,
+  criticRiskNotes: Map<string, string>
 ): string {
   const selectedRows = legs.map((leg) => leg.rowId.toUpperCase());
   const selectedSet = new Set(selectedRows);
@@ -636,7 +659,13 @@ function selectPickReasoning(
     const mentionedRows = Array.from(candidate.matchAll(/\bR\d+\b/gi), (match) => match[0].toUpperCase());
     const hasForeignRow = mentionedRows.some((row) => !selectedSet.has(row));
     const namesAllSelected = selectedRows.every((row) => mentionedRows.includes(row));
-    if (!hasForeignRow && namesAllSelected) return candidate;
+    if (!hasForeignRow && namesAllSelected) {
+      const riskCaveats = legs
+        .map((leg) => ({ rowId: leg.rowId.toUpperCase(), note: criticRiskNotes.get(leg.rowId.toUpperCase()) || '' }))
+        .filter(({ note }) => note && !candidate.toLowerCase().includes(note.toLowerCase()))
+        .map(({ rowId, note }) => `${rowId} risk caveat: ${note}`);
+      return riskCaveats.length > 0 ? `${candidate} | ${riskCaveats.join('; ')}` : candidate;
+    }
   }
   return buildReasoningFromLegs(legs, criticNotes);
 }
@@ -675,6 +704,16 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     ...(reportFile ? { sourceReportFile: reportFile } : {}),
   };
 
+  const consensus = report.consensus;
+  const approvedRowCount =
+    typeof consensus?.approvedRowCount === 'number'
+      ? consensus.approvedRowCount
+      : (Array.isArray(consensus?.approvedRowIds) ? consensus.approvedRowIds.length : null);
+  const managerPicksPreview = extractManagerPicks(manager);
+  const offeredLegCount = approvedRowCount ?? managerPicksPreview.length;
+  const targetLegs = consensus?.targetLegCount ?? SHADOW_DAILY_PARLAY_LEGS;
+  const requestedLegCount = consensus?.requestedLegCount ?? targetLegs;
+
   const makeNoPlay = (
     reason: string,
     reasoning?: string,
@@ -692,6 +731,9 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     ...(probabilityCalibration ? { probabilityCalibration } : {}),
     legs: [],
     parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
+    legsOffered: offeredLegCount,
+    legsPassed: 0,
+    legCountReason: `no_play: 0 of ${offeredLegCount} offered leg(s) passed; ${reason}`,
     lessonCitations,
   });
 
@@ -762,12 +804,9 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       : `manager ${statusLabel} (status=${statusLabel})`;
     return makeNoPlay(wordForWord, wordForWord);
   }
-  const approvedRowCount = typeof report.consensus?.approvedRowCount === 'number'
-    ? report.consensus.approvedRowCount
-    : (Array.isArray(report.consensus?.approvedRowIds) ? report.consensus.approvedRowIds.length : null);
-  if (approvedRowCount !== null && approvedRowCount < SHADOW_DAILY_PARLAY_LEGS) {
+  if (approvedRowCount !== null && approvedRowCount < targetLegs) {
     return makeNoPlay(
-      `${SHADOW_INSUFFICIENT_APPROVED_LEGS}: ${approvedRowCount} approved row(s) available; ${SHADOW_DAILY_PARLAY_LEGS} legs required`,
+      `${SHADOW_INSUFFICIENT_APPROVED_LEGS}: ${approvedRowCount} approved row(s) available; ${targetLegs} legs required`,
       reasonSummary
     );
   }
@@ -786,23 +825,23 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     );
   }
 
-  const managerPicks = extractManagerPicks(manager);
-  if (managerPicks.length !== SHADOW_DAILY_PARLAY_LEGS) {
+  const managerPicks = managerPicksPreview;
+  if (managerPicks.length !== targetLegs) {
     return makeNoPlay(
-      `manager produced ${managerPicks.length} pick(s); a locked daily pick requires exactly ${SHADOW_DAILY_PARLAY_LEGS} legs`,
+      `manager produced ${managerPicks.length} pick(s); a locked daily pick requires exactly ${targetLegs} legs`,
       reasonSummary
     );
   }
   if (managerPicks.some((pick) => !pick.rowId)) {
     return makeNoPlay(
-      'manager pick is missing a row id; cannot map all 3 legs to snapshot rows',
+      `manager pick is missing a row id; cannot map all ${targetLegs} legs to snapshot rows`,
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
   const rowIds = managerPicks.map((pick) => pick.rowId);
   if (new Set(rowIds).size !== rowIds.length) {
     return makeNoPlay(
-      'manager picks repeat a row id (duplicate leg); a 3-leg parlay needs 3 distinct legs',
+      `manager picks repeat a row id (duplicate leg); a ${targetLegs}-leg parlay needs ${targetLegs} distinct legs`,
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
@@ -939,7 +978,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   const legIdentities = checkedLegs.map((leg) => canonicalLegIdentity(leg));
   if (new Set(legIdentities).size !== legIdentities.length) {
     return makeNoPlay(
-      'duplicate leg detected (same event, market, and selection); a 3-leg parlay needs 3 unique legs',
+      `duplicate leg detected (same event, market, and selection); a ${targetLegs}-leg parlay needs ${targetLegs} unique legs`,
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
@@ -948,7 +987,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     .map((id) => canonicalLegPart(id));
   if (new Set(canonicalEvents).size !== canonicalEvents.length) {
     return makeNoPlay(
-      'picked legs share an event; a 3-leg parlay needs 3 distinct games',
+      `picked legs share an event; a ${targetLegs}-leg parlay needs ${targetLegs} distinct games`,
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
@@ -962,7 +1001,17 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       4
     );
   }
-  const reasoning = selectPickReasoning(manager, checkedLegs, criticNotesByRow(report));
+  const reasoning = selectPickReasoning(
+    manager,
+    checkedLegs,
+    criticNotesByRow(report),
+    criticRiskNotesByRow(report)
+  );
+  const adaptiveReduced =
+    consensus?.adaptiveLegCount === true || requestedLegCount > targetLegs;
+  const legCountReason = adaptiveReduced
+    ? `adaptive_leg_count: ${offeredLegCount} leg(s) offered; ${checkedLegs.length} passed; locked ${checkedLegs.length}-leg ticket (requested ${requestedLegCount}, adaptive target ${targetLegs})`
+    : `leg_count: ${offeredLegCount} leg(s) offered; ${checkedLegs.length} passed; locked ${checkedLegs.length}-leg ticket (target ${targetLegs})`;
 
   return {
     ...base,
@@ -980,6 +1029,9 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       decimalOdds: parlayDecimalOdds,
       americanOdds: decimalToAmerican(parlayDecimalOdds),
     },
+    legsOffered: offeredLegCount,
+    legsPassed: checkedLegs.length,
+    legCountReason,
     lessonCitations,
   };
 }
@@ -1014,6 +1066,9 @@ export function buildNoPlayPick(params: {
     winProbabilitySource: null,
     legs: [],
     parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
+    legsOffered: 0,
+    legsPassed: 0,
+    legCountReason: `no_play: ${reason}`,
     lessonCitations: [],
     lessonsApplied: [],
     lessonsHash: params.lessons?.hash ?? null,

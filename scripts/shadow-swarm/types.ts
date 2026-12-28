@@ -378,8 +378,13 @@ export interface ShadowConsensusRecord {
   /** Number of legs in the final enforced Manager response. */
   managerSelectedLegCount: number;
   managerSelectedRowIds: string[];
+  /** Target leg count after adaptive reduction. */
   targetLegCount: number | null;
-  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | null;
+  /** Requested leg count before adaptive reduction. */
+  requestedLegCount: number | null;
+  /** True when SHADOW_ADAPTIVE_LEG_COUNT reduced the target below the request. */
+  adaptiveLegCount: boolean;
+  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | 'adaptive_leg_count' | null;
   /** Manager picks rejected by the contract, with the rejection reason. */
   rejectedPickIds: Array<{ row: string | null; reason: string }>;
   managerOutcome: 'not_run' | 'ok' | 'no_play' | 'failed';
