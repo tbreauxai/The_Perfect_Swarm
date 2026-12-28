@@ -740,4 +740,44 @@ describe('shadow line freshness contract', () => {
     expect(pick.noPlayReason).toContain(`age=${staleAgeMinutes}m`);
     expect(pick.noPlayReason).toContain('stale_age');
   });
+
+  it('judges a late game by the passed slate date and still rejects a truly wrong-date snapshot', () => {
+    const passedSlateDate = '2026-12-28';
+    const now = new Date('2026-12-28T17:00:00.000Z');
+    const lateGameData = makeFreshnessData()
+      .replaceAll('2026-12-19T17:00:00.000Z', '2026-12-28T17:00:00.000Z')
+      .replaceAll('2026-12-19T19:00:00.000Z', '2026-12-29T00:30:00.000Z')
+      .replaceAll('2026-12-19T19:30:00.000Z', '2026-12-29T00:30:00.000Z')
+      .replaceAll('2026-12-19T20:00:00.000Z', '2026-12-29T00:30:00.000Z');
+    const lateGameBoard = buildSnapshotBoardFreshness(
+      adaptShadowSnapshot(makeRequest(lateGameData)),
+      { now, slateDate: passedSlateDate }
+    );
+    expect(lateGameBoard.staleRowIds).toEqual([]);
+    for (const freshness of lateGameBoard.rows.values()) {
+      expect(freshness.slateDate).toBe(passedSlateDate);
+      expect(freshness.sourceDate).toBe(passedSlateDate);
+      expect(freshness.ageStatus).toBe('fresh');
+      expect(freshness.stale).toBe(false);
+    }
+
+    const wrongDateData = lateGameData.replaceAll(
+      '2026-12-28T17:00:00.000Z',
+      '2026-12-27T17:00:00.000Z'
+    );
+    const wrongDateBoard = buildSnapshotBoardFreshness(
+      adaptShadowSnapshot(makeRequest(wrongDateData)),
+      { now, slateDate: passedSlateDate }
+    );
+    expect(wrongDateBoard.staleRowIds).toEqual(['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
+    for (const freshness of wrongDateBoard.rows.values()) {
+      expect(freshness.sourceDate).toBe('2026-12-27');
+      expect(freshness.slateDate).toBe(passedSlateDate);
+      expect(freshness.ageStatus).toBe('stale_date');
+      expect(freshness.stale).toBe(true);
+      expect(freshness.reason).toContain(
+        'snapshot source date 2026-12-27 is not the slate date 2026-12-28'
+      );
+    }
+  });
 });
