@@ -24,6 +24,8 @@ import { renderCompactScorecardInstruction, scorecardV2 } from '../../src/swarm/
 import { adaptShadowSnapshot } from './adapter.ts';
 import { buildProposerSeatPrompt } from './prompts.ts';
 import { fitProposerSeatContent } from './seatContent.ts';
+import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
+import { buildProposerShortlist } from './proposerShortlist.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
@@ -278,6 +280,138 @@ describe('local shadow pick uses the live trigger paging path', () => {
       expect(pick.legs.map((leg) => leg.rowId)).toEqual(picks);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('pages a 24-row shortlist on a ~136k-char prompt into small pages instead of refusing a single trimmed page', () => {
+    const DATE = '2026-12-28';
+    const AS_OF = '2026-12-28T16:30:00.000Z';
+    const COMMENCE = '2026-12-28T19:00:00.000Z';
+    const GAME_COUNT = 17;
+    const games: Array<{ id: string; away: string; home: string; rows: Array<{ rowId: string; label: string }> }> = [];
+    let nextRow = 1;
+    for (let i = 0; i < GAME_COUNT; i += 1) {
+      const away = `Away University ${i}`;
+      const home = `Home State University ${i}`;
+      const rows: Array<{ rowId: string; label: string }> = [];
+      for (let k = 0; k < 12; k += 1) {
+        const rowId = `R${nextRow++}`;
+        const label = k < 2 ? `SPR ${k === 0 ? 'Home' : 'Away'} Team ${i} ${k === 0 ? '-3.5' : '+3.5'}(-110)`
+          : k < 4 ? `ML ${k === 2 ? 'Home' : 'Away'} Team ${i}(${k === 2 ? '-165' : '+140'})`
+          : k < 6 ? `TOT ${k === 4 ? 'Over' : 'Under'} 221.5(-110)`
+          : k < 8 ? `SPR ${k === 6 ? 'Home' : 'Away'} Team ${i} ${k === 6 ? '-2.5' : '+2.5'}(-110)`
+          : k < 10 ? `ML ${k === 8 ? 'Home' : 'Away'} Team ${i}(${k === 8 ? '-150' : '+130'})`
+          : `TOT ${k === 10 ? 'Over' : 'Under'} 219.5(-110)`;
+        rows.push({ rowId, label });
+      }
+      games.push({ id: `nba-${40190000 + i}`, away, home, rows });
+    }
+    // 24 shortlist rows across 17 events: both spreads on the first 7 games, home spread on the rest.
+    const rowMath: Record<string, Record<string, unknown>> = {};
+    for (let i = 0; i < games.length; i += 1) {
+      const picks = i < 7 ? [games[i]!.rows[0]!, games[i]!.rows[1]!] : [games[i]!.rows[0]!];
+      for (const row of picks) {
+        rowMath[row.rowId] = {
+          market: 'SPR',
+          side: row === games[i]!.rows[0] ? 'home' : 'away',
+          p_final: 0.56,
+          ev_percentage: 2.4,
+          price_american: -110,
+          model_spread_a: 0,
+        };
+      }
+    }
+    const headers = games.map((game) =>
+      `event_id=${game.id} | sport=basketball_nba | ${game.away} @ ${game.home} | commence=${COMMENCE} | ` +
+      `rows=${game.rows.map((row) => `${row.rowId}:${row.label}`).join(',')}`);
+    const intel = games.map((game) =>
+      `Matchup: ${game.away} @ ${game.home} [basketball_nba, ${game.id}, ${COMMENCE}]\n` +
+      `Home (${game.home}): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin +9.2 | L5: 4-1\n` +
+      `Away (${game.away}): W-L 2-8 | PF/PA 109.0/118.0 | Net Margin -9.2 | L5: 1-4\n` +
+      `H2H (2): 2025-01-08 HOME 75-68 AWAY | 2024-02-03 AWAY 70-66 HOME\n` +
+      `Venue: Arena ${game.id}\nWeather: indoor venue (weather not applicable)`);
+    const injuries = games.map((game) =>
+      `[${game.id}] ${game.away} @ ${game.home}: Home: J. Smith (questionable, ankle) | Away: M. Jones (out, knee) | ` +
+      `Summary: Home (0 OUT, 1 Q) vs Away (1 OUT, 0 Q) | Health Balance: home_advantage`);
+    const dossiers = games.map((game) =>
+      [
+        `=== GAME DOSSIER: ${game.id} ===`,
+        `Rows: ${game.rows.map((row) => `${row.rowId}:${row.label}`).join(' | ')}`,
+        'Neutral site: false',
+        'Site type: home',
+        `Venue: Arena ${game.id}`,
+        `Odds freshness: fresh`,
+        `Fundamentals: Home (${game.home}): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin +9.2 | L5: 4-1 | Away (${game.away}): W-L 2-8 | PF/PA 109.0/118.0 | Net Margin -9.2 | L5: 1-4 | H2H: unavailable | Form notes:${' roster form detail'.repeat(292)}`,
+        `Injuries: Summary: Home (0 OUT, 1 Q) vs Away (1 OUT, 0 Q) | Health Balance: home_advantage`,
+        `Market: ${game.rows.map((row) => row.label).join(' / ')} | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of ${AS_OF}`,
+        'Weather: indoor venue (weather not applicable)',
+        'Gaps: none',
+      ].join('\n'));
+    const data = [
+      '=== COMPACT SLATE ===', ...headers, '',
+      '=== MATCHUP & ENVIRONMENTAL INTEL ===', intel.join('\n\n'), '',
+      '=== CRITICAL INJURIES & SCRATCHES ===', injuries.join('\n'), '',
+      ...dossiers,
+    ].join('\n');
+    const snapshot = adaptShadowSnapshot({
+      snapshot_id: 'snap-local-pick-paging-24-shortlist-rows',
+      row_math: { rows: rowMath },
+      request_body: {
+        task: "Analyze today's full slate and build the best 3-leg parlay using only the slate rows.",
+        eventIds: games.map((game) => game.id),
+        data,
+        scorecardMode: true,
+        allowParlay: true,
+        allowSameGame: false,
+        domain: 'multi-sport',
+        settings: { agents: SIGNALS, disableFallback: false },
+      },
+    });
+    const board = buildSnapshotBoardFreshness(snapshot, {
+      now: new Date('2026-12-28T17:00:00.000Z'),
+      slateDate: DATE,
+    });
+    const shortlist = buildProposerShortlist({ snapshot, boardFreshness: board });
+    expect(shortlist.bypassed).toBe(false);
+    expect(shortlist.offeredRowIds).toHaveLength(24);
+    const providers = [
+      { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+      { provider: 'groq', model: 'openai/gpt-oss-120b' },
+    ];
+    for (const seat of ['a1', 'a2'] as const) {
+      const role = seat === 'a1' ? 'Quant Proposer' : 'Market Proposer';
+      const raw = buildProposerSeatPrompt(snapshot, seat, role, undefined, '', board);
+      expect(raw.prompt.length + raw.systemInstruction.length).toBeGreaterThanOrEqual(130000);
+      expect(raw.prompt.length + raw.systemInstruction.length).toBeLessThanOrEqual(145000);
+      const fit = fitProposerSeatContent({
+        snapshot,
+        seat,
+        role,
+        lessonsBlock: '',
+        provider: seat === 'a1' ? 'gemini' : 'groq',
+        model: seat === 'a1' ? 'gemini-3.5-flash-lite' : 'openai/gpt-oss-120b',
+        providers,
+        raw,
+        boardFreshness: board,
+      });
+      expect(fit.fits).toBe(true);
+      expect(fit.fit.strategy).toBe('paged');
+      expect(fit.fit.pages).toBeGreaterThan(1);
+      expect(fit.unfitReason ?? '').not.toMatch(/paging_failed_for_24_games|paging_failed_for_17_games|refusing_single_trimmed_page/);
+      expect(fit.pages.flatMap((page) => page.eventIds)).toEqual(games.map((game) => game.id));
+      for (const page of fit.pages) {
+        expect(seatContentFits(page.systemInstruction, page.prompt, fit.bounds)).toBe(true);
+        expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+        for (const rowId of shortlist.offeredRowIds) {
+          expect(page.prompt).toContain(`${rowId} | event_id=`);
+        }
+        for (const eventId of page.eventIds) {
+          const game = games.find((item) => item.id === eventId)!;
+          for (const row of game.rows) {
+            expect(page.prompt).toMatch(new RegExp(`\\b${row.rowId}\\b`));
+          }
+        }
+      }
     }
   });
 
