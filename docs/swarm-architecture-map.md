@@ -160,7 +160,7 @@ routes/analyze.ts
 
 - `scorecardV2(env?)` in `scorecard.ts` defaults to `true`; it is off only when `JUDGMENT_SCHEMA_V2` is explicitly `0`, `false`, `off`, or `no`.
 - `renderScorecardInstruction(seat, v2)` asks a v2 proposer for one JSON object with picks of `{ row, win_probability, note }` and says not to emit edge, EV, or Kelly.
-- `buildScorecardResponseSchema(...)` requires only `row` per pick in the v2 proposer schema; `note` and `win_probability` are present as optional numeric/string fields.
+- `buildScorecardResponseSchema(...)` lists every property key in `required` on every object node so the schema is valid for strict providers; the property shape is unchanged.
 - `validateScorecard(raw, seat, schema, v2)` parses strict JSON, normalizes win-probability aliases/percentages, drops `edge` in v2, and caps note/risk lengths. Invalid replies get one repair attempt in `runScorecardSeat(...)`, then failover/degraded/unstructured handling.
 
 ### Parallel shards and per-seat merge

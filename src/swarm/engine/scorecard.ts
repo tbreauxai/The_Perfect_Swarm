@@ -215,8 +215,8 @@ export function buildScorecardResponseSchema(
                     type: 'object',
                     additionalProperties: false,
                     properties: pickProperties,
-                    // Groq/OpenAI strict JSON schema requires every property in required.
-                    required: includeLimits ? Object.keys(pickProperties) : ['row']
+                    // Strict JSON schema providers (Groq/OpenAI) require every property in required.
+                    required: Object.keys(pickProperties)
                 };
             })()
         },
@@ -234,12 +234,8 @@ export function buildScorecardResponseSchema(
         win_probability: { type: 'number' },
         status: { type: 'string', enum: ['ok', 'no_play'] }
     };
-    const required = effectiveV2 && !isCritic
-        ? ['seat', 'picks']
-        : ['seat', 'picks', 'key_risk', 'confidence', 'status'];
     if (!effectiveV2) {
         properties.edge = { type: 'number' };
-        required.push('edge');
     }
     if (isCritic) {
         properties.row_risks = {
@@ -255,10 +251,10 @@ export function buildScorecardResponseSchema(
                 required: ['row', 'key_risk']
             }
         };
-        required.push('row_risks');
     }
-    const effectiveRequired = includeLimits ? Object.keys(properties) : required;
-    return { type: 'object', properties, required: effectiveRequired, additionalProperties: false };
+    // List every property key in required so one schema is valid for strict structured-output
+    // providers (Groq/OpenAI) and non-strict providers alike. The property shape is unchanged.
+    return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
 }
 
 /** L85: repair retry prompt states the nested parlay shape explicitly. */

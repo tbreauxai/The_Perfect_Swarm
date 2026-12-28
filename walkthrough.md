@@ -1363,3 +1363,9 @@ This workspace has no DuelOdds Supabase env, so no live RPC elapsed timing could
 - `npx vitest run src/swarm/promptFitPolicy.test.ts src/swarm/engine/seatScope.test.ts src/swarm/engine/criticLegScope.test.ts`: 3 files / 46 tests passed.
 - `npx tsc --noEmit`: exit 0.
 - `npm run lint`: exit 0.
+
+## Groq scorecard schema `required`
+
+- `src/swarm/engine/scorecard.ts`: `buildScorecardResponseSchema` now sets `required` to all property keys on every object node for all providers; `includeLimits` only adds `maxLength`/`maxItems`. The response property shape is unchanged.
+- `src/swarm/engine/scorecard.test.ts`: updated the Groq strict schema test and added a per-provider request test (Groq, NVIDIA, OpenRouter, Cloudflare, Cohere, Gemini) that checks `required` lists and the Groq strict schema rules.
+- Read-only slate-date note: `scripts/shadow-swarm/lineFreshness.ts:98-103` (`slateDateFromHeader`) derives each row's slate date from the event `commence` timestamp in UTC and only falls back to `--date`/`options.slateDate` when `commence` is missing.
