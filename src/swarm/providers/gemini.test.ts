@@ -87,6 +87,30 @@ describe('GeminiAdapter', () => {
         expect(generateContentMock.mock.calls[1]?.[0].config.responseJsonSchema).toBeUndefined();
     });
 
+    it('keeps JSON mode but omits responseJsonSchema for proposer analyst calls', () => {
+        const schema = { type: 'object', properties: { win_probability: { type: 'number' } } };
+        const analyst = buildGeminiRequestConfig('gemini-3.5-flash-lite', {
+            modelName: 'gemini-3.5-flash-lite',
+            prompt: 'Propose picks',
+            apiKey: 'fake-key',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { responseMimeType: 'application/json', responseJsonSchema: schema }
+        });
+        expect(analyst.responseMimeType).toBe('application/json');
+        expect(analyst.responseJsonSchema).toBeUndefined();
+
+        const manager = buildGeminiRequestConfig('gemini-3.5-flash-lite', {
+            modelName: 'gemini-3.5-flash-lite',
+            prompt: 'Compile decision',
+            apiKey: 'fake-key',
+            role: 'Manager Node',
+            agentId: 'manager',
+            config: { responseMimeType: 'application/json', responseJsonSchema: schema }
+        });
+        expect(manager.responseJsonSchema).toEqual(schema);
+    });
+
     it('turns Gemini thoughts on for seat calls and off for probe calls', () => {
         const seat = buildGeminiRequestConfig('gemini-3.8-flash', {
             modelName: 'gemini-3.8-flash',

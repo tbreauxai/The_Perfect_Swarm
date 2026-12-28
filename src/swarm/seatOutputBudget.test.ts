@@ -371,6 +371,11 @@ describe('Stage 1 thinking output budget', () => {
     expect(critic.answerTokens).toBeGreaterThan(837);
     expect(critic.marginTokens).toBe(512);
     expect(critic.cap).toBe(8_704);
+
+    const analyst = getSeatOutputCap('gemini', 'gemini-3.5-flash-lite', 'Quant Proposer', 'a1', { visibleAnswerCap: 800 });
+    expect(analyst.seatClass).toBe('analyst');
+    expect(analyst.cap).toBe(16_384);
+    expect(getPracticalMaxOutputTokens('gemini', 'gemini-3.5-flash-lite', 'Quant Proposer', 'a1')).toBe(16_384);
   });
 
   it('unconfigured a2 NVIDIA super-vl resolves high with a 22,816 wire cap while other seats stay medium', async () => {
@@ -530,7 +535,7 @@ describe('Stage 1 thinking output budget', () => {
       thinkingTokens: 14_336,
       answerTokens: 800,
       marginTokens: 512,
-      cap: 15_648,
+      cap: 16_384,
     });
 
     const bodies: any[] = [];
@@ -553,21 +558,21 @@ describe('Stage 1 thinking output budget', () => {
       config: { responseMimeType: 'application/json' },
     });
     expect(bodies[0].reasoning_effort).toBe('high');
-    expect(bodies[0].max_tokens).toBe(15_648);
+    expect(bodies[0].max_tokens).toBe(16_384);
     const shapeLine = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .find((line) => line.includes('[seat-shape]'));
-    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=15648');
+    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=16384');
   });
 
-  it('gives a1 Groq and OpenRouter fallbacks the 4,096 JSON visible cap', () => {
+  it('gives a1 Groq and OpenRouter fallbacks the 4,096 JSON visible cap and 16k thinking wire floor', () => {
     expect(getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'Quant Proposer', 'a1', {})).toMatchObject({
       seatClass: 'analyst',
       thinkingLevel: 'medium',
       thinkingTokens: 2_048,
       answerTokens: 4_096,
       marginTokens: 512,
-      cap: 6_656,
+      cap: 16_384,
     });
     expect(getSeatOutputCap('openrouter', 'openrouter/free', 'Quant Proposer', 'a1', {})).toMatchObject({
       seatClass: 'analyst',
@@ -575,7 +580,7 @@ describe('Stage 1 thinking output budget', () => {
       thinkingTokens: 8_192,
       answerTokens: 4_096,
       marginTokens: 512,
-      cap: 12_800,
+      cap: 16_384,
     });
   });
 

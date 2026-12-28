@@ -73,6 +73,8 @@ export interface SeatOutputCapOptions {
 /** Time-derived wire-cap floors for shared-counter streaming seats. */
 export const SUPER_VL_TIME_DERIVED_WIRE_CAP = 24_576;
 export const GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP = 16_384;
+/** Approved 16k wire floor for thinking proposer seats so reasoning cannot starve the JSON answer. */
+export const PROPOSER_THINKING_WIRE_CAP_FLOOR = 16_384;
 
 export function getTimeDerivedWireCapFloor(provider?: string, model?: string): number {
   const p = String(provider || '').trim().toLowerCase();
@@ -188,7 +190,14 @@ export function getPracticalMaxOutputTokens(
     return profile.realMaxOutputTokens;
   }
   const seatCap = getSeatOutputTokenCap(provider, model, role, id);
-  return Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
+  const bounded = Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
+  const proposerFloor =
+    classifySeatOutputClass(role, id) === 'analyst' &&
+    profile.reasoningReserveTokens > 0 &&
+    !isOutputProbeRole(role)
+      ? PROPOSER_THINKING_WIRE_CAP_FLOOR
+      : 0;
+  return Math.max(bounded, Math.min(profile.realMaxOutputTokens, proposerFloor));
 }
 
 /** Reads the caller visible-answer cap without using the Stage 1 wire cap. */
@@ -233,12 +242,16 @@ export function getSeatOutputCap(
       : (jsonFallbackVisible
           ? JSON_SEAT_VISIBLE_ANSWER_TOKENS
           : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS));
-  const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
-    ? getTimeDerivedWireCapFloor(rawProvider, normModel)
+  const proposerThinkingFloor = baseReserve > 0 && !isOutputProbeRole(role) && seatClass === 'analyst'
+    ? PROPOSER_THINKING_WIRE_CAP_FLOOR
     : 0;
+  const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
+    ? Math.max(getTimeDerivedWireCapFloor(rawProvider, normModel), proposerThinkingFloor)
+    : 0;
+  const practicalCeiling = Math.max(practicalMaxOutputTokens, proposerThinkingFloor);
   const bounded = Math.min(
     profile.realMaxOutputTokens,
-    practicalMaxOutputTokens,
+    practicalCeiling,
     Math.max(thinkingTokens + answerTokens + marginTokens, timeDerivedFloor)
   );
   return {

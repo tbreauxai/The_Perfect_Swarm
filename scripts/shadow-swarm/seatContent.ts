@@ -1,15 +1,19 @@
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import { MAX_SLATE_EVENTS } from '../../src/swarm/contract/wireContract.ts';
-import {
-  formatUserTaskSection,
-  partitionTaskAndContract,
-} from '../../src/swarm/engine/analystExecution.ts';
+import { partitionTaskAndContract } from '../../src/swarm/engine/analystExecution.ts';
 import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
 import {
   COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION,
   COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
 } from '../../src/swarm/engine/constants.ts';
-import { buildFullBoardEntries, buildManagerSystemForTarget, fitCriticPromptToProvider } from '../../src/swarm/promptFitPolicy.ts';
+import {
+  FULL_SLATE_PAGE_MAX_CALLS,
+  MAX_REASONING_GAMES_HARD_CAP,
+  MAX_REASONING_GAMES_PER_CALL,
+  buildFullBoardEntries,
+  buildManagerSystemForTarget,
+  fitCriticPromptToProvider,
+} from '../../src/swarm/promptFitPolicy.ts';
 import {
   renderCompactScorecardInstruction,
   scorecardV2,
@@ -101,20 +105,44 @@ export function fitProposerSeatContent(params: {
 }): FitSeatContentResult {
   const { snapshot, seat, role, lessonsBlock, provider, model, raw } = params;
   const headers = parseGameHeaders(snapshot.data, undefined).slice(0, MAX_SLATE_EVENTS);
-  const entries = parseSnapshotUnifiedDossier(snapshot.data);
+  // Live DuelOdds snapshots carry extra GAME DOSSIER metadata (odds freshness,
+  // venue, as-of, data gaps, long Open:* price history) that the live trigger's
+  // compact unified-dossier entries do not pass to paged proposer prompts.
+  // Compact those entries so page packing matches the live trigger budget.
+  const isLiveSnapshotFormat = /(?:^|\n)Odds freshness:/.test(String(snapshot.data || ''));
+  const entries = parseSnapshotUnifiedDossier(snapshot.data).map((entry) => {
+    if (!isLiveSnapshotFormat) return entry;
+    const market = String(entry.market || '');
+    const compactMarket = market
+      .split(/\s*\|\s*/)
+      .filter((segment) => !/^Open(?:\s+(?:ML|SPR|TOT))?:/i.test(segment.trim()))
+      .join(' | ');
+    return {
+      ...entry,
+      ...(compactMarket ? { market: compactMarket } : {}),
+      venue: undefined,
+      asOf: undefined,
+      gapNotes: undefined,
+      dataGaps: undefined,
+    };
+  });
   const { userTask, contractBlock } = partitionTaskAndContract(snapshot.task, snapshot.userPrompt);
   const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
   const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
   const boardFreshness = params.boardFreshness || buildSnapshotBoardFreshness(snapshot);
-  const roleLine =
-    `\n\nRole Emphasis (${isQuant ? 'Quant Proposer' : 'Market Proposer'}): ` +
-    (isQuant
-      ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
-      : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
-    ` Hard distinct-game rule: NEVER select two legs from the same event_id; cap parlay legs at ${headers.length}.`;
+  // Same paged wrapper as the live trigger (analystExecution paged compose): compact
+  // task section, terse role line, compact dossier, and no per-page freshness/context
+  // bloat. Snapshot Context is added only on the first attempt when it still pages;
+  // otherwise the compact live-trigger wrapper is used so a large board cannot
+  // collapse to one trimmed page.
+  const effectiveTaskText = userTask || snapshot.task;
+  const taskSection = `<user_task>\n${effectiveTaskText}\n</user_task>\nSystem rules win`;
+  const roleLine = isQuant
+    ? `\n\nQuant lead form splits net margin health confirm steam\nNever pick 2 legs same event_id cap parlay ${headers.length}`
+    : `\n\nMarket lead steam line movement confirm form health\nNever pick 2 legs same event_id cap parlay ${headers.length}`;
   const rawLessons = String(lessonsBlock || '').trim();
   const pagedContextMap = buildPagedSnapshotContextMap(snapshot);
-  const composePrompt = (page: {
+  const composeFor = (includeSnapshotContext: boolean) => (page: {
     headersText: string;
     dossierText: string;
     eventIds: string[];
@@ -137,22 +165,26 @@ export function fitProposerSeatContent(params: {
       );
     }
     const lessonsSection = pageLessons ? `\n\n${pageLessons}` : '';
-    const base = `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}`;
-    const pageEventIds = new Set((page.eventIds || []).map((id) => String(id).toLowerCase()));
-    const pageRowIds = boardFreshness.rowIds.filter((rowId) =>
-      pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
-    );
-    const freshnessSection = formatBoardFreshnessPrompt(boardFreshness, { rowIds: pageRowIds });
-    const pageContext = pagedSnapshotContextForEvents(pagedContextMap, page.eventIds);
-    const contextParts = [
-      pageContext.extra,
-      pageContext.gapLines.length > 0
-        ? `Snapshot Data Gaps:\n${pageContext.gapLines.join('\n')}`
-        : '',
-    ].filter(Boolean);
-    const snapshotContextSection = contextParts.length > 0
-      ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
-      : '';
+    const base = `${taskSection}${contractPrompt}${roleLine}${lessonsSection}`;
+    let snapshotContextSection = '';
+    let freshnessSection = '';
+    if (includeSnapshotContext) {
+      const pageEventIds = new Set((page.eventIds || []).map((id) => String(id).toLowerCase()));
+      const pageRowIds = boardFreshness.rowIds.filter((rowId) =>
+        pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
+      );
+      freshnessSection = formatBoardFreshnessPrompt(boardFreshness, { rowIds: pageRowIds });
+      const pageContext = pagedSnapshotContextForEvents(pagedContextMap, page.eventIds);
+      const contextParts = [
+        pageContext.extra,
+        pageContext.gapLines.length > 0
+          ? `Snapshot Data Gaps:\n${pageContext.gapLines.join('\n')}`
+          : '',
+      ].filter(Boolean);
+      snapshotContextSection = contextParts.length > 0
+        ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
+        : '';
+    }
     return (
       `${base}\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
       `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}` +
@@ -164,7 +196,11 @@ export function fitProposerSeatContent(params: {
   const chainProviders = params.providers && params.providers.length > 0
     ? params.providers
     : [{ provider, model }];
-  return fitSeatContent({
+  const maxPages = Math.max(
+    FULL_SLATE_PAGE_MAX_CALLS,
+    Math.ceil(headers.length / Math.max(1, MAX_REASONING_GAMES_PER_CALL)),
+  );
+  const fitWithCompose = (composePrompt: ReturnType<typeof composeFor>): FitSeatContentResult => fitSeatContent({
     provider,
     model,
     kind: 'analyst',
@@ -178,12 +214,14 @@ export function fitProposerSeatContent(params: {
       blockOnlySystemInstruction: LESSON_ONLY_SCORECARD_SYSTEM_INSTRUCTION,
       blockOnlySuffix: '',
       suffix: renderCompactScorecardInstruction(seat, scorecardV2()),
-      repairReserveText: PROPOSER_REPAIR_RESERVE_TEXT,
-      maxPages: MAX_SLATE_EVENTS,
-      maxGamesPerPage: MAX_SLATE_EVENTS,
+      // Live trigger pages reserve no repair note during packing; repair is fitted
+      // separately by fitRepairPromptForSeat so page packing matches live exactly.
+      maxPages,
+      maxGamesPerPage: MAX_REASONING_GAMES_HARD_CAP,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
-      dossierCharReserve: 35,
+      dossierCharReserve: 35 + 16 + (isQuant ? 7 : 15),
+      preserveFullFields: true,
       ...(rawLessons
         ? {
             requiredBlock: {
@@ -196,6 +234,42 @@ export function fitProposerSeatContent(params: {
       composePrompt,
     },
   });
+
+  const collapsedToSingleTrimmedPage = (result: FitSeatContentResult) =>
+    headers.length > 1 && result.fit.pages === 1 && result.fit.strategy === 'trimmed';
+  const acceptable = (result: FitSeatContentResult) => result.fits && !collapsedToSingleTrimmedPage(result);
+  // Lessons must reach every proposer page when they fit; try the compact live
+  // wrapper first with lessons so lesson content is not split onto separate pages
+  // only because Snapshot Context consumed the page budget. The context wrapper
+  // remains the fallback. Boards without lessons try context first so the extra
+  // snapshot context still ships when it pages, then fall back to the compact
+  // live-trigger wrapper so a large board cannot collapse to one trimmed page.
+  const primary = fitWithCompose(composeFor(!rawLessons));
+  const secondary = fitWithCompose(composeFor(Boolean(rawLessons)));
+  if (acceptable(primary)) {
+    if (!isLiveSnapshotFormat) return primary;
+    const accepted = [primary, secondary].filter(acceptable);
+    // Live trigger ranks candidate page plans by fewest pages; context is only
+    // kept when it does not cost extra pages, so raw-snapshot context cannot
+    // split the board into more pages than the live paging path.
+    accepted.sort((a, b) => a.fit.pages - b.fit.pages);
+    return accepted[0]!;
+  }
+  if (acceptable(secondary)) return secondary;
+  const refused = collapsedToSingleTrimmedPage(primary)
+    ? primary
+    : collapsedToSingleTrimmedPage(secondary)
+      ? secondary
+      : null;
+  if (refused) {
+    return {
+      ...refused,
+      fits: false,
+      fit: { ...refused.fit, strategy: 'unfit', sentChars: 0 },
+      unfitReason: `content_unfit_for_model:${refused.capabilities.provider}/${refused.capabilities.model || 'default'} (paging_failed_for_${headers.length}_games: refusing_single_trimmed_page; provider_limit=${refused.bounds.maxPromptChars} chars)`,
+    };
+  }
+  return secondary.fits ? secondary : primary;
 }
 
 export function fitCriticSeatContent(params: {

@@ -202,6 +202,7 @@ function parseDossierBlock(header: string, lines: string[]): DossierBlock {
 
   let currentField: string | undefined;
   const fieldRx = /^(Rows|Neutral site|Site type|Venue|Fundamentals|Injuries|Market|Weather|Gaps)\s*:\s*(.*)$/i;
+  const metadataRx = /^(?:Odds freshness|Site|Ratings|As of|Odds age|Line history)\s*:/i;
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -215,6 +216,7 @@ function parseDossierBlock(header: string, lines: string[]): DossierBlock {
       block.asOf = extractMarketAsOfText(line);
       continue;
     }
+    if (metadataRx.test(line)) continue;
     if (currentField) {
       const existing = block.fields.get(currentField) || '';
       block.fields.set(currentField, `${existing} ${line}`.trim());
