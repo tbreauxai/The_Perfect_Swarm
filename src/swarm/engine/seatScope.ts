@@ -792,7 +792,7 @@ export function parseManagerDecision(
         }
         if (decision === 'accept') {
             const eligibility = evaluateParlayLegEligibility(leg);
-            if (!eligibility.eligible) {
+            if ('reason' in eligibility) {
                 decision = 'decline';
                 reason = `Dropped: ${eligibility.reason}`;
                 riskAcceptanceReason = undefined;
