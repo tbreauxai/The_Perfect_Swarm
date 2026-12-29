@@ -23,7 +23,7 @@ export const JSON_SEAT_VISIBLE_ANSWER_TOKENS = 4096;
 /** Medium-thinking default when no seat config names a level. */
 export const DEFAULT_THINKING_LEVEL = 'medium';
 
-/** Per-seat-class visible answer defaults; analyst proposers keep 800 so a2 high is 22,816. */
+/** Per-seat-class visible answer defaults; analyst proposers keep 800. */
 const SEAT_CLASS_VISIBLE_ANSWER_TOKENS: Record<SeatOutputClass, number> = {
   analyst: DEFAULT_VISIBLE_ANSWER_TOKENS,
   critic: JSON_SEAT_VISIBLE_ANSWER_TOKENS,
@@ -115,11 +115,14 @@ export interface SeatThinkingContext {
 }
 
 /**
- * Per-seat default thinking level. a2 Market Proposer on NVIDIA super-vl needs
- * high thinking (21,504 reserve, 24,576 wire cap at 800 visible); a1 Quant
- * Proposer on the NVIDIA lightning fallback also needs high thinking
- * (14,336 reserve on its 4,096 base, 32,768 seat cap at 800 visible). All other
- * unconfigured seats stay at medium. An explicit configured level always wins.
+ * Per-seat default thinking level. Both NVIDIA swarm seats default to low:
+ * a2 Market Proposer on NVIDIA super-vl has a 6,144 reserve (6,144 base x low
+ * multiplier 1.0); at 800 visible tokens, the 24,576 time-derived wire floor
+ * still sets the cap to 24,576. a1 Quant Proposer on the NVIDIA lightning
+ * fallback has a 4,096 reserve (4,096 base x low multiplier 1.0); at 800
+ * visible tokens, the 32,768 Lightning time-derived floor still sets the cap
+ * to 32,768. All other unconfigured seats stay at medium. An explicit
+ * configured level always wins.
  */
 export function resolveSeatThinkingLevel(input?: unknown, context: SeatThinkingContext = {}): ThinkingLevel {
   const explicit = readConfiguredThinkingLevel(input);
@@ -174,6 +177,14 @@ export function resolveVisibleAnswerCap(config?: Record<string, any>): number | 
   return undefined;
 }
 
+/**
+ * Computes the wire cap from the model base reserve x thinking multiplier,
+ * visible answer, safety margin, and the profile time-derived floor. At low
+ * (multiplier 1.0), a2 super-vl has 6,144 reserve + 800 visible + 512 margin
+ * = 7,456, so the 24,576 time-derived floor still applies. At low, a1
+ * lightning has 4,096 + 800 + 512 = 5,408, so its 32,768 time-derived floor
+ * still applies. The result is bounded by the real and practical maxima.
+ */
 export function getSeatOutputCap(
   provider?: string,
   model?: string,

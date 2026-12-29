@@ -185,13 +185,13 @@ describe('per-provider profiles', () => {
     // Provider base -> role patch -> role+model patch (NVIDIA quant + lightning).
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b').retry.timeoutRetry).toBe(true);
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', { seat: 'a1', role: 'Quant Proposer' }).retry.timeoutRetry).toBe(false);
-    expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', { seat: 'a1', role: 'Quant Proposer' }).defaultThinkingLevel).toBe('high');
+    expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', { seat: 'a1', role: 'Quant Proposer' }).defaultThinkingLevel).toBe('low');
 
     // Role+model patch does not touch other roles.
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'critic', role: 'Risk Critic' }).retry.timeoutRetry).toBe(true);
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'a2', role: 'Market Proposer' }).retry.timeoutRetry).toBe(true);
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'analyst-1', role: 'Analyst' }).retry.timeoutRetry).toBe(false);
-    expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'a2', role: 'Market Proposer' }).defaultThinkingLevel).toBe('high');
+    expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'a2', role: 'Market Proposer' }).defaultThinkingLevel).toBe('low');
     expect(resolveSeatProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', { seat: 'a1', role: 'Quant Proposer' }).defaultThinkingLevel).toBeUndefined();
   });
 

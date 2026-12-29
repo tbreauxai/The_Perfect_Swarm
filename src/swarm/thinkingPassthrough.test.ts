@@ -148,7 +148,7 @@ describe('thinking level pass-through', () => {
       const seatBodies = capturedBodies.filter((body) => body.max_tokens > 100);
       expect(seatBodies.length).toBeGreaterThanOrEqual(1);
       for (const body of seatBodies) {
-        expect(body.reasoning_effort).toBe('high');
+        expect(body.reasoning_effort).toBe('low');
         expect(body.chat_template_kwargs).toBeUndefined();
         expect(body.reasoning_budget).toBeUndefined();
       }
