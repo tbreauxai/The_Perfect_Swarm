@@ -85,6 +85,7 @@ export const groqProfile: ProviderProfile<GroqRequestPolicy> = {
     toolLoopCallDeadlineMs: 20_000,
   },
   streaming: { firstChunkTimeoutMs: 20_000, chunkIdleTimeoutMs: 15_000 },
+  // retry429MaxWaitMs, retry429JitterMinMs, retry429JitterMaxMs, and streamTimeoutNoRetry are unused today; do not wire behavior to them.
   retry: {
     maxAttempts: 2,
     timeoutRetry: false,

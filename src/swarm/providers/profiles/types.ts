@@ -205,7 +205,7 @@ export interface ThinkingRateSeed {
 }
 
 export interface ProviderSeatOutputPolicy {
-  /** Per-seat output cap (max_tokens) for this provider. */
+  /** Default and probe output cap (max_tokens). Raised families use realMaxOutputTokens and timeDerivedWireCaps instead. */
   seatCapTokens: number;
   /** Approved floor for a proposer seat with hidden thinking. */
   proposerOutputFloor?: ProposerOutputFloor;

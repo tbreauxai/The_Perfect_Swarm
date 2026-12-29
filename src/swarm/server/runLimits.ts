@@ -17,7 +17,7 @@ export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 export const ANALYST_WINDOW_MS = 500000;
 export const DEFAULT_RUN_DEADLINE_MS =
     ANALYST_WINDOW_MS + RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
-/** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
+/** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 750s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
 /** Full-board scorecard runs need 680s: 620s default plus 60s extra for the paged manager pass. */
 export const FULL_BOARD_RUN_DEADLINE_MS = DEFAULT_RUN_DEADLINE_MS + 60_000;

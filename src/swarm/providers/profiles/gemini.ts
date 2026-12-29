@@ -55,6 +55,7 @@ export const geminiProfile: ProviderProfile<GeminiRequestPolicy> = {
     probeMinOutputTokens: 256,
   },
   streaming: { firstChunkTimeoutMs: 120_000, chunkIdleTimeoutMs: 15_000 },
+  // retry429MaxWaitMs, retry429JitterMinMs, retry429JitterMaxMs, and streamTimeoutNoRetry are unused today; do not wire behavior to them.
   retry: {
     maxAttempts: 2,
     timeoutRetry: true,
