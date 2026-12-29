@@ -1,3 +1,24 @@
+# Seat Wall Clock Budget (2026-12-29)
+
+Branch: `fix/seat-wall-clock-budget` from main `aa2bd415` (#528). No model, thinking, output cap, provider timeout, page packing, prompt, retry, env, flag, migration, parlay, or gate change.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Confirmed `SEAT_WALL_CLOCK_BUDGET_MS` was `300_000` in `src/swarm/engine/analystExecution.ts`; Nvidia per-seat deadlines are `380_000` in `src/swarm/providers/profiles/registry.ts`.
+- [x] Confirmed the 16:14Z a2 second call got 159,278 ms remaining after a 138,712 ms first pass.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Raised `SEAT_WALL_CLOCK_BUDGET_MS` from `300_000` to `380_000`; comment notes the Nvidia deadline match.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added regression in `src/swarm/engine/a2PagePackingAndSeatWallClock.test.ts`: budget equals QUANT/MARKET Nvidia seat deadlines and `380_000`; after a 138,712 ms first page, remaining call budget is `241,288 ms` (>230,000).
+- [x] `npm run lint` exit 0; focused suite 7/7 pass.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [ ] Not done: merge or deploy.
+
+---
+
 # NVIDIA Lightning Fallback Timeout (B3) (2026-12-28)
 
 Branch: `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524). No change to flags, roster, thinking, provider profile values, board, pick lists, shortlist, schema, migrations, Qdrant, deploy, or merge.

@@ -1,3 +1,18 @@
+# Seat Wall Clock Budget
+
+Branch `fix/seat-wall-clock-budget` from main `aa2bd415` (#528).
+
+## What changed
+- `src/swarm/engine/analystExecution.ts`: `SEAT_WALL_CLOCK_BUDGET_MS` raised from `300_000` to `380_000` to match `MARKET_NVIDIA_SEAT_DEADLINE_MS` and `QUANT_NVIDIA_SEAT_DEADLINE_MS`, so the seat clock no longer cuts a2 before its own Nvidia deadline.
+- `src/swarm/engine/a2PagePackingAndSeatWallClock.test.ts`: regression asserts the budget equals both Nvidia seat deadlines (`380_000`) and that after a 138,712 ms first page the second call still has a positive remaining budget above 230,000 ms (`241,288 ms`).
+
+## Test results
+- `npm run lint` (`tsc --noEmit`) exit 0.
+- Focused suite `src/swarm/engine/a2PagePackingAndSeatWallClock.test.ts`: 7/7 pass.
+- No merge, deploy, env/flag change, migration, or odds pull.
+
+---
+
 # NVIDIA Lightning Fallback Timeout (B3)
 
 Branch `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524).
