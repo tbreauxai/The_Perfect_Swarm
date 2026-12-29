@@ -144,7 +144,7 @@ import {
 } from "./evidencePlanner.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { buildGuardedZeroPickFinalAnalysis, isGuardedZeroPickShortCircuit } from "./guardedZeroPickShortCircuit.ts";
-import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
+import { compileSynthesisPrompt, executeManagerSynthesis, INTEL_ONLY_NO_PRICED_BOARD_ROWS_REASON } from "./synthesisPipeline.ts";
 import { composePagedManagerBoardPrompt, buildFullBoardEntries } from "../promptFitPolicy.ts";
 import {
     recordDegraded,
@@ -1442,7 +1442,18 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].includes(part)))
                     .join('\n\n');
 
-                if (allPlaceholderOrDataRequest) {
+                if (synthesisResult.intelOnly === true && synthesisResult.reason === INTEL_ONLY_NO_PRICED_BOARD_ROWS_REASON) {
+                    finalAnalysis = await executeManagerSynthesis(
+                        managerAgent,
+                        synthesisResult.effectiveDynamicPrompt,
+                        context,
+                        activeVariant,
+                        bypassCache,
+                        settings,
+                        coveredEventIdsList,
+                        { intelOnlyReason: synthesisResult.reason }
+                    );
+                } else if (allPlaceholderOrDataRequest) {
                     const criticParts: string[] = [];
                     for (const cr of criticReports) {
                         const s = typeof cr?.summary === 'string' ? cr.summary.trim() : '';
@@ -2219,7 +2230,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     'wageringPass' in finalAnalysis ||
                     'criticApproved' in finalAnalysis ||
                     /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(`${task || ''}\n${boardTextForReconcile || ''}`);
-                if (!isMorningPayload && isBettingReconcileWorkflow) {
+                const isIntelOnlyRun = (finalAnalysis as any)?.intelOnly === true;
+                if (!isMorningPayload && isBettingReconcileWorkflow && !isIntelOnlyRun) {
                     const combinedDetVetoes = [
                         ...stage2CriticVetoes,
                         ...stage2VetoedLegs,

@@ -626,6 +626,120 @@ describe('O19 manager prompt scopes reports/context to the current game and keep
     });
 });
 
+describe('Intel-only guard for betting requests without priced board rows', () => {
+    function createMockAgent(role: string, provider: string, model: string = 'mock-model') {
+        return new Agent(role, model, provider as any, 'mock-key');
+    }
+
+    const INTEL_ONLY_PAYLOAD = [
+        '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+        'Matchup: Virginia @ Clemson. Clemson has multiple injuries; steam toward Virginia.',
+        'ROW 14: Virginia team total over 68.5 (no line supplied).',
+        'ROW 15: Virginia ML lean (no price supplied).'
+    ].join('\n');
+    const PRICED_SLATE = 'event_id=nba-1 | sport=nba | BOS @ NYK | options: R1 BOS -4.5 (-110)';
+
+    it('returns intel-only with no_priced_board_rows for a distiller-only payload and skips the Manager call', async () => {
+        const manager = createMockAgent('Manager Node', 'gemini', 'gemini-3.5-flash-lite');
+        const distiller = createMockAgent('Intel Distiller', 'gemini', 'gemini-3.1-flash-lite');
+        const settings = {
+            responseSchema: 'betting_card',
+            agents: [
+                { id: 'distiller', role: 'Intel Distiller', provider: 'gemini', model: 'gemini-3.1-flash-lite' }
+            ]
+        } as any;
+        const context = new SwarmContext();
+        const compiled = compileSynthesisPrompt({
+            task: 'Hourly intel brief',
+            rawInput: INTEL_ONLY_PAYLOAD,
+            analysts: [distiller],
+            managerAgent: manager,
+            allAnalystReports: [[{ role: 'Intel Distiller', summary: 'Virginia lean', insights: ['Clemson injuries', 'Steam toward Virginia'] }]],
+            clusterDigests: {},
+            historicalContext: '',
+            context,
+            params: { task: 'Hourly intel brief', isBettingRun: true, callerAppId: 'duelodds' } as any,
+            settings,
+            bypassCache: false
+        });
+
+        expect(compiled.intelOnly).toBe(true);
+        expect(compiled.reason).toBe('no_priced_board_rows');
+        expect(compiled.effectiveDynamicPrompt).toBe('');
+
+        const runSpy = vi.spyOn(manager, 'run').mockResolvedValue({ ui_title: 'should not run', summary: 'should not run' });
+        const result = await executeManagerSynthesis(
+            manager,
+            compiled.effectiveDynamicPrompt,
+            context,
+            undefined,
+            false,
+            settings,
+            [],
+            { intelOnlyReason: compiled.reason }
+        );
+
+        expect(runSpy).not.toHaveBeenCalled();
+        expect(result.intelOnly).toBe(true);
+        expect(result.reason).toBe('no_priced_board_rows');
+        expect(result.finalOutcome).toBe('intel_only');
+        expect(result.wageringPass).toBe(false);
+        expect(result.picks).toEqual([]);
+    });
+
+    it('keeps the priced compact-slate path and reaches the Manager exactly as before', async () => {
+        const manager = createMockAgent('Manager Node', 'gemini', 'gemini-3.5-flash-lite');
+        const distiller = createMockAgent('Intel Distiller', 'gemini', 'gemini-3.1-flash-lite');
+        const settings = {
+            responseSchema: 'betting_card',
+            agents: [
+                { id: 'distiller', role: 'Intel Distiller', provider: 'gemini', model: 'gemini-3.1-flash-lite' },
+                { id: 'manager', role: 'Manager Node', provider: 'gemini', model: 'gemini-3.5-flash-lite' }
+            ]
+        } as any;
+        const context = new SwarmContext();
+        const compiled = compileSynthesisPrompt({
+            task: 'Evaluate NBA slate',
+            rawInput: PRICED_SLATE,
+            analysts: [distiller],
+            managerAgent: manager,
+            allAnalystReports: [[{ role: 'Intel Distiller', summary: 'BOS lean', insights: ['BOS -4.5 priced'] }]],
+            clusterDigests: {},
+            historicalContext: '',
+            context,
+            params: { task: 'Evaluate NBA slate', isBettingRun: true, callerAppId: 'duelodds' } as any,
+            settings,
+            bypassCache: false
+        });
+
+        expect(compiled.intelOnly).toBeUndefined();
+        expect(compiled.reason).toBeUndefined();
+        expect(compiled.effectiveDynamicPrompt).toContain('Game Slate:');
+        expect(compiled.effectiveDynamicPrompt).toContain('event_id=nba-1');
+        expect(compiled.effectiveDynamicPrompt).toContain('R1 BOS -4.5 (-110)');
+
+        const runSpy = vi.spyOn(manager, 'run').mockResolvedValue({
+            ui_title: 'BOS -4.5',
+            summary: 'BOS -4.5 is the priced lean.',
+            picks: [{ event_id: 'nba-1', row: 'R1', selection: 'BOS -4.5' }]
+        });
+        await executeManagerSynthesis(
+            manager,
+            compiled.effectiveDynamicPrompt,
+            context,
+            undefined,
+            false,
+            settings,
+            [],
+            { rawBoard: PRICED_SLATE }
+        );
+
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(runSpy.mock.calls[0]?.[0]).toContain('Game Slate:');
+        expect(runSpy.mock.calls[0]?.[0]).toContain('event_id=nba-1');
+    });
+});
+
 describe('L61 critic scorecard pick allowlist', () => {
     const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)';
     const specialistPicks = [
