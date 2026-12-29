@@ -244,6 +244,38 @@ describe('a2 page packing and seat wall clock', () => {
     expect(errorSpy.mock.calls.some(call => String(call[0]).includes('[Analyst Fatal Error]'))).toBe(false);
   }, 15000);
 
+  it('fails over past three provider errors to the next target on the same page', async () => {
+    const fixture = buildRichFourGameFixture(4);
+    const context = new SwarmContext();
+    const providerCalls: string[] = [];
+    const { executeAnalyst } = makeAnalystExecutor(fixture, { context });
+    const analyst = makeAnalyst(
+      fixture,
+      async (prompt, config) => {
+        const provider = String(config?.forceTarget?.provider || analyst.provider).toLowerCase();
+        providerCalls.push(provider);
+        if (provider === 'groq') throw Object.assign(new Error('Rate limit reached daily cap'), { status: 429 });
+        if (provider === 'nvidia') throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+        if (provider === 'openrouter') throw new Error('[TIMEOUT] OpenRouter request timed out after 120000ms (aborted).');
+        return jsonReply(fixture, prompt);
+      },
+      {
+        fallbacks: [
+          { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+          { provider: 'openrouter', modelName: 'openrouter/free' },
+          { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' }
+        ]
+      }
+    );
+
+    const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
+
+    expect(result).not.toBeNull();
+    expect(providerCalls.slice(0, 4)).toEqual(['groq', 'nvidia', 'openrouter', 'gemini']);
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(context.events.some((event: any) => event.action === 'Seat Page Attempt Budget Exhausted')).toBe(false);
+  }, 15000);
+
   it('logs handled seat degradation once as a warning with seat, page and reason, never as [Analyst Fatal Error]', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

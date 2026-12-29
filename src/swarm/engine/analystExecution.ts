@@ -2432,7 +2432,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const targets: Array<SeatFailoverTarget | undefined> = chain.length > 0 ? chain : [undefined];
                 const seatState = getSeatChainState(context, seat);
                 const seatKind = classifySeatRole(analyst.role, seat);
-                const pageBudget = { limit: SEAT_PAGE_ATTEMPT_BUDGET, used: 0, failures: [] as string[] };
+                // Never cap a page below the size of the provider target chain: a fixed
+                // 3-attempt cap stranded a2 on page 4/12 after Groq 429, NVIDIA 502,
+                // and OpenRouter timeout even though more fallback targets remained.
+                const pageBudget = { limit: Math.max(SEAT_PAGE_ATTEMPT_BUDGET, targets.length), used: 0, failures: [] as string[] };
                 let targetRuns = 0;
                 let lastError: any;
                 let budgetStopped = false;
