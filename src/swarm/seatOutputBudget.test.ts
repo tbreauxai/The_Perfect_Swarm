@@ -378,7 +378,7 @@ describe('Stage 1 thinking output budget', () => {
     expect(getPracticalMaxOutputTokens('gemini', 'gemini-3.5-flash-lite', 'Quant Proposer', 'a1')).toBe(16_384);
   });
 
-  it('unconfigured a2 NVIDIA super-vl resolves high with a 22,816 wire cap while other seats stay medium', async () => {
+  it('unconfigured a2 NVIDIA super-vl resolves low with the 24,576 time-derived wire cap while other seats stay medium', async () => {
     expect(resolveThinkingLevel({})).toBe('medium');
     const a2Context = {
       provider: 'nvidia',
@@ -386,7 +386,7 @@ describe('Stage 1 thinking output budget', () => {
       seat: 'a2',
       role: 'Market Proposer',
     };
-    expect(resolveSeatThinkingLevel({}, a2Context)).toBe('high');
+    expect(resolveSeatThinkingLevel({}, a2Context)).toBe('low');
     expect(resolveSeatThinkingLevel({}, {
       provider: 'nvidia',
       model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
@@ -395,7 +395,7 @@ describe('Stage 1 thinking output budget', () => {
     })).toBe('medium');
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, answerTokens: 800, marginTokens: 512, cap: 24_576 });
+    })).toMatchObject({ thinkingLevel: 'low', thinkingTokens: 6_144, answerTokens: 800, marginTokens: 512, cap: 24_576 });
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
     })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 12_288, cap: 24_576 });
@@ -463,7 +463,7 @@ describe('Stage 1 thinking output budget', () => {
     });
 
     const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
-    expect(nvidiaBody.reasoning_effort).toBe('high');
+    expect(nvidiaBody.reasoning_effort).toBe('low');
     expect(nvidiaBody.max_tokens).toBe(24_576);
     expect(nvidiaBody.chat_template_kwargs).toBeUndefined();
     expect(gemini.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
@@ -514,14 +514,14 @@ describe('Stage 1 thinking output budget', () => {
     expect(bodies.at(-1).chat_template_kwargs).toBeUndefined();
   });
 
-  it('defaults the a1 NVIDIA lightning fallback to high (14,336 reserve, 32,768 wire cap)', async () => {
+  it('defaults the a1 NVIDIA lightning fallback to low (4,096 reserve, 32,768 wire cap)', async () => {
     const a1Lightning = {
       provider: 'nvidia',
       model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       seat: 'a1',
       role: 'Quant Proposer',
     };
-    expect(resolveSeatThinkingLevel({}, a1Lightning)).toBe('high');
+    expect(resolveSeatThinkingLevel({}, a1Lightning)).toBe('low');
     expect(resolveSeatThinkingLevel({}, {
       provider: 'nvidia',
       model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -531,8 +531,8 @@ describe('Stage 1 thinking output budget', () => {
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
     })).toMatchObject({
-      thinkingLevel: 'high',
-      thinkingTokens: 14_336,
+      thinkingLevel: 'low',
+      thinkingTokens: 4_096,
       answerTokens: 800,
       marginTokens: 512,
       cap: 32_768,
@@ -557,12 +557,45 @@ describe('Stage 1 thinking output budget', () => {
       agentId: 'a1',
       config: { responseMimeType: 'application/json' },
     });
-    expect(bodies[0].reasoning_effort).toBe('high');
+    expect(bodies[0].reasoning_effort).toBe('low');
     expect(bodies[0].max_tokens).toBe(32_768);
     const shapeLine = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .find((line) => line.includes('[seat-shape]'));
-    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=32768');
+    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=low visibleCap=0 wireCap=32768');
+  });
+
+  it('defaults both NVIDIA swarm seats to low while non-NVIDIA seats stay medium', () => {
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      seat: 'a1',
+      role: 'Quant Proposer',
+    })).toBe('low');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      seat: 'a2',
+      role: 'Market Proposer',
+    })).toBe('low');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      seat: 'critic',
+      role: 'Risk Critic',
+    })).toBe('medium');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      seat: 'a1',
+      role: 'Quant Proposer',
+    })).toBe('medium');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      seat: 'critic',
+      role: 'Risk Critic',
+    })).toBe('medium');
   });
 
   it('gives a1 Groq and OpenRouter fallbacks the 4,096 JSON visible cap and 16k thinking wire floor', () => {

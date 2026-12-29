@@ -56,12 +56,12 @@ describe('Stage B EWMA thinking rates', () => {
 });
 
 describe('Stage B time-derived wire caps', () => {
-  it('uses 24,576 for super-vl and 16,384 for gemini-3.8-flash while keeping thinking reserve', () => {
+  it('uses 24,576 for super-vl at low and 16,384 for gemini-3.8-flash while keeping thinking reserve', () => {
     const superVl = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
     });
-    expect(superVl.thinkingLevel).toBe('high');
-    expect(superVl.thinkingTokens).toBe(21_504);
+    expect(superVl.thinkingLevel).toBe('low');
+    expect(superVl.thinkingTokens).toBe(6_144);
     expect(superVl.cap).toBe(24_576);
 
     const gemini = getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {

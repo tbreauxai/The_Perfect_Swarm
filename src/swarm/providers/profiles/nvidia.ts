@@ -89,14 +89,15 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
   },
   rolePatches: {},
   roleModelPatches: [
-    // a1's lightning fallback keeps one attempt with the full reasoning window.
-    // The a1 seat cap is the 32,768 Lightning real maximum.
+    // a1's lightning fallback keeps one attempt with the low-thinking profile default
+    // (4,096 base reserve). The a1 seat cap and time-derived floor are the
+    // 32,768 Lightning real maximum.
     {
       role: 'quantProposer',
       match: /lightning/i,
       patch: {
         retry: { timeoutRetry: false },
-        defaultThinkingLevel: 'high',
+        defaultThinkingLevel: 'low',
         seatOutput: {
           seatCapTokens: 32_768,
           timeDerivedWireCaps: [{ match: /lightning/, tokens: 32_768 }],
@@ -109,11 +110,12 @@ export const nvidiaProfile: ProviderProfile<NvidiaRequestPolicy> = {
       match: /super-vl|nemotron-3\.5-super/i,
       patch: { retry: { timeoutRetry: false } },
     },
-    // a2 Market Proposer on Super needs high thinking.
+    // a2 Market Proposer on Super defaults to low thinking. Its 6,144 base
+    // reserve is below the 24,576 time-derived wire floor.
     {
       role: 'marketProposer',
       match: /super-vl|nemotron-3\.5-super/i,
-      patch: { defaultThinkingLevel: 'high' },
+      patch: { defaultThinkingLevel: 'low' },
     },
   ],
 };
