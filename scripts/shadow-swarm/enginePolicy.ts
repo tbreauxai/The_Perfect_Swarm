@@ -155,9 +155,19 @@ export function computeDynamicEdgeHurdle(
 export const SUSPECT_EDGE_PCT = 25;
 export const SPREAD_TOTAL_MIN_EDGE = 1.5;
 export const SPREAD_TOTAL_MAX_JUICE = -125;
+import {
+  ML_FAV_MAX_PRICE,
+  ML_FAV_CAP_WAIVER_EDGE,
+  isMlFavoritePriceAllowed,
+} from '../../src/swarm/enginePolicy.ts';
+export {
+  ML_FAV_MAX_PRICE,
+  ML_FAV_CAP_WAIVER_EDGE,
+  ML_FAV_CAP_WAIVE_EDGE,
+  isMlFavoritePriceAllowed,
+} from '../../src/swarm/enginePolicy.ts';
+
 export const ML_FAV_MIN_EDGE = 2.5;
-export const ML_FAV_MAX_PRICE = -220;
-export const ML_FAV_CAP_WAIVER_EDGE = 5;
 export const ML_DOG_MIN_EDGE = 3.5;
 export const ML_DOG_MAX_PRICE = 350;
 
@@ -199,7 +209,7 @@ export function edgeGate(
       ? Math.max(ML_FAV_MIN_EDGE, minEdgeOverridePct!)
       : ML_FAV_MIN_EDGE;
     if (edge < minEdge) return { pass: false, reason: 'edge_below_min' };
-    if (odds < ML_FAV_MAX_PRICE && !(edge > ML_FAV_CAP_WAIVER_EDGE)) {
+    if (!isMlFavoritePriceAllowed(odds, edge)) {
       return { pass: false, reason: 'price_too_short' };
     }
     return { pass: true };
