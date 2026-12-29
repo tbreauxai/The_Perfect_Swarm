@@ -5,6 +5,7 @@ import { seatBudget } from '../promptFitPolicy.ts';
 import { LimiterSkipError } from '../providers/limiter.ts';
 import { getSeatTargetParkReason } from '../seatChainPolicy.ts';
 import { createAnalystExecutor, SEAT_WALL_CLOCK_BUDGET_MS } from './analystExecution.ts';
+import { MARKET_NVIDIA_SEAT_DEADLINE_MS, QUANT_NVIDIA_SEAT_DEADLINE_MS } from '../providers/profiles/registry.ts';
 import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
 
 function buildRichFourGameFixture(gameCount: number) {
@@ -203,6 +204,40 @@ describe('a2 page packing and seat wall clock', () => {
     expect(providerCalls.filter(provider => provider === 'gemini').length).toBeGreaterThanOrEqual(3);
     expect(getSeatTargetParkReason(context, 'a2', 'groq', 'openai/gpt-oss-120b')).toBe('seat_failure_budget');
   }, 15000);
+
+  it('matches the NVIDIA per-seat deadline and leaves >230s after a 138,712ms first page', async () => {
+    expect(SEAT_WALL_CLOCK_BUDGET_MS).toBe(380_000);
+    expect(SEAT_WALL_CLOCK_BUDGET_MS).toBe(QUANT_NVIDIA_SEAT_DEADLINE_MS);
+    expect(SEAT_WALL_CLOCK_BUDGET_MS).toBe(MARKET_NVIDIA_SEAT_DEADLINE_MS);
+
+    const fixture = buildRichFourGameFixture(9);
+    const { executeAnalyst } = makeAnalystExecutor(fixture);
+    const firstPageMs = 138_712;
+    let fakeNow = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    let firstCall = true;
+    let remainingOnSecondPageMs: number | undefined;
+    const analyst = makeAnalyst(fixture, async (prompt, config) => {
+      if (firstCall) {
+        firstCall = false;
+        fakeNow += firstPageMs;
+      } else if (remainingOnSecondPageMs === undefined) {
+        remainingOnSecondPageMs = Number(config?.seatWallClockDeadlineAt) - Date.now();
+      }
+      return jsonReply(fixture, prompt);
+    });
+
+    try {
+      const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
+      expect(result).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(remainingOnSecondPageMs).toBeDefined();
+    expect(remainingOnSecondPageMs!).toBeGreaterThan(230_000);
+    expect(remainingOnSecondPageMs!).toBe(SEAT_WALL_CLOCK_BUDGET_MS - firstPageMs);
+  });
 
   it('stops a seat at its per-seat wall clock budget and reports the reason', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

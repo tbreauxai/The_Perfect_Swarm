@@ -1,3 +1,12 @@
+# Seat Wall Clock Budget
+
+Branch `fix/seat-wall-clock-budget` from main `aa2bd415` (#528). Plain constant change only; no model, thinking, output cap, provider timeout, page packing, prompt, retry, env, flag, migration, parlay, or gate change.
+
+- Raise `SEAT_WALL_CLOCK_BUDGET_MS` in `src/swarm/engine/analystExecution.ts` from `300_000` to `380_000` to match the Nvidia per-seat deadlines.
+- Regression test in `src/swarm/engine/a2PagePackingAndSeatWallClock.test.ts`: budget equals the Nvidia deadlines, and a seat with a 138,712 ms first page has more than 230,000 ms remaining for its next call.
+
+---
+
 # NVIDIA Lightning Fallback Timeout (B3)
 
 Branch `fix/nvidia-lightning-timeout` from main `05d04ac1` (#524). Plain bug fix only; no flags, roster, thinking, provider profile values, board, pick lists, shortlist, schema, migrations, Qdrant, deploy, or merge.
