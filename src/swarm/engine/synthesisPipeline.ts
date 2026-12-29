@@ -113,6 +113,26 @@ export const MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS = 150_000;
 /** L83: leave tail budget for specialist recovery/partial output before the run deadline. */
 export const MANAGER_SYNTHESIS_RUN_RESERVE_MS = 15_000;
 
+/** Explicit reason for a betting request that has no compact slate headers and no priced rows. */
+export const INTEL_ONLY_NO_PRICED_BOARD_ROWS_REASON = 'no_priced_board_rows';
+
+export function buildIntelOnlyBettingResult(reason: string = INTEL_ONLY_NO_PRICED_BOARD_ROWS_REASON): any {
+    const detail = 'Intel-only result: the request has no compact slate headers and no priced board rows. This is not a betting pass.';
+    return {
+        ui_title: 'Intel Only — No Priced Board Rows',
+        summary: detail,
+        analysis: detail,
+        picks: [],
+        wageringPass: false,
+        isBettingPass: false,
+        intelOnly: true,
+        status: 'intel_only',
+        reason,
+        reasons: [reason],
+        finalOutcome: 'intel_only'
+    };
+}
+
 export function resolveManagerSynthesisTimeoutMs(runDeadlineAt?: number, now: number = Date.now()): number {
     if (runDeadlineAt === undefined || !Number.isFinite(runDeadlineAt)) {
         return MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS;
@@ -221,6 +241,8 @@ export interface SynthesisPipelineResult {
     /** S3d: set only when the shared memory budget is spent. */
     reason?: string;
     memoryBudget?: SeatMemoryBudget;
+    /** Set when a betting request has no compact slate headers and no priced rows. */
+    intelOnly?: boolean;
 }
 
 const MANAGER_EVENT_ID_PATTERN = /\b(?:nba|nfl|nhl|mlb|wnba|ncaab|ncaaf|ncaaw|mls|soccer|mma|ufc|ncaa|mens-college-basketball|womens-college-basketball)-[a-z0-9_-]+\b/gi;
@@ -904,6 +926,21 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             : parsedHeaders;
         // Full-board context: the manager always receives every game on the board, not only proposed games.
         const effectiveHeaders = parsedHeaders.slice(0, MAX_SLATE_EVENTS);
+        const pricedRowCount = effectiveHeaders.reduce((sum, h) => sum + (h.options || []).length, 0);
+        const compactSlateHeaders = parseGameHeaders(rawInput || task);
+        if (compactSlateHeaders.length === 0 && pricedRowCount === 0) {
+            return {
+                effectiveDynamicPrompt: '',
+                effectiveCompiledReports: compiledReports,
+                effectiveHistoricalContext: scopedHistoricalContext,
+                workflowOriginalPromptTokens,
+                workflowCompressedPromptTokens,
+                workflowPromptTokensSaved,
+                workflowDeduplicatedCount,
+                reason: INTEL_ONLY_NO_PRICED_BOARD_ROWS_REASON,
+                intelOnly: true
+            };
+        }
         const fullBoardMaxOptions = Math.max(1, ...effectiveHeaders.map(h => (h.options || []).length));
         const renderedHeadersText = renderHeaders(effectiveHeaders, 1_000_000, fullBoardMaxOptions);
         const headersLength = renderedHeadersText.length;
@@ -1882,6 +1919,8 @@ export async function executeManagerSynthesis(
         vetoedLegs?: VetoedLegTarget[];
         vetoedClaims?: string[];
         rawBoard?: string;
+        /** Skip the Manager model call when the request is intel-only. */
+        intelOnlyReason?: string;
         /** Full-board manager page prompts; every page is sent and merged into one manager response. */
         promptPages?: string[];
         /** Shared fixed framing + structured page boards for provider-aware re-chunking. */
@@ -1919,6 +1958,18 @@ export async function executeManagerSynthesis(
         disableCortexRead?: boolean;
     }
 ): Promise<any> {
+    if (groundingContext?.intelOnlyReason) {
+        const intelOnlyResult = buildIntelOnlyBettingResult(groundingContext.intelOnlyReason);
+        context.addEvent({
+            agentRole: managerAgent.role,
+            action: 'Intel Only — Manager Skipped',
+            modelName: 'Local/IntelOnlyGuard',
+            prompt: `reason=${groundingContext.intelOnlyReason}`,
+            output: { intelOnly: true, reason: groundingContext.intelOnlyReason, managerCalled: false, picks: 0 },
+            durationMs: 0
+        });
+        return intelOnlyResult;
+    }
     const baseManagerInstruction = (settings as any)?.managerInstruction
         || (settings as any)?.systemPrompts?.[managerAgent.id || managerAgent.role]
         || (settings as any)?.systemPrompts?.[managerAgent.role]
