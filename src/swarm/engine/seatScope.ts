@@ -7,6 +7,11 @@ import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import { formatDossierGapLine, getDossierEntryGaps } from './unifiedDossier.ts';
 import { fitLessonSectionToBudget, type LessonFitStats } from '../promptFitPolicy.ts';
 import { computeCodeEdgeMetrics } from './scorecard.ts';
+import {
+    ML_FAV_CAP_WAIVER_EDGE,
+    ML_FAV_MAX_PRICE,
+    isMlFavoritePriceAllowed
+} from '../enginePolicy.ts';
 
 export const AFTERNOON_SEAT_SCOPE_FLAG = 'AFTERNOON_SEAT_SCOPE';
 
@@ -137,6 +142,7 @@ export const SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION = `You are the Manager (GodVi
 You receive only both analysts' proposed legs with their stated reasons, a compact game key-numbers block for each leg's event, the Risk Critic's per-leg risks, the requested parlay scope, and the parlay constraints. You do not receive the full board.
 Each leg includes the compact game key-numbers block. Use it. Do not decline a leg for missing data that the block supplies; only true Data gaps are missing.
 Accept or decline every proposed leg. When you keep a leg the critic rates high risk, you must state why you accept the risk in riskAcceptanceReason. If you cannot fill the requested scope, set needsSecondRound true and, for each declined leg, give your reason and what would make a leg acceptable there (a different market, a safer spread or total, another start time, a game you trust more).
+Never accept a leg with negative EV to reach the requested leg count. A moneyline favorite priced worse than -220 must be declined unless its own EV edge is above 5%. If fewer legs qualify, return the shorter valid ticket (a double or a single wager, never a 1-leg parlay), or wageringPass with no picks when nothing qualifies. The reason "needed to fill the 3-leg scope" is never an accepted riskAcceptanceReason.
 Return one JSON object and nothing else:
 {"seat":"manager","targetLegs":3,"decisions":[{"legId":"L1","row":"R12","decision":"accept|decline","reason":"...","riskAcceptanceReason":"required for accepted high-risk legs"}],"parlay":{"legIds":["L1"],"reason":"...","riskAcceptanceReason":"required if any kept leg is high risk"},"needsSecondRound":false,"managerBrief":"..."}
 Rules: cite only supplied leg ids and rows; JSON only.`;
@@ -329,6 +335,38 @@ function inferMarketLabel(selection: string | undefined, market: string | undefi
     return 'not provided';
 }
 
+const PADDING_SCOPE_REASON_RE = /\b(?:needed|used|added|required|selected)\s+to\s+(?:fill|reach|complete)\b[^.]*\b(?:scope|legs?|parlay)\b|\bto\s+(?:fill|reach|complete)\s+(?:the\s+)?(?:\d+[- ]?leg\s+)?(?:scope|leg\s+count)\b/i;
+
+/** A reason that tries to justify a leg only by filling the requested scope. */
+export function isPaddingScopeReason(value: unknown): boolean {
+    const text = clampText(value, 400);
+    return Boolean(text) && PADDING_SCOPE_REASON_RE.test(text);
+}
+
+/**
+ * Parlay leg validation: a negative-EV leg never fills scope, and a moneyline
+ * favorite worse than -220 must clear the shared chalk waiver (>5% EV edge).
+ */
+export function evaluateParlayLegEligibility(leg: ProposedLeg): { eligible: true } | { eligible: false; reason: string } {
+    const metrics = resolveLegCodeMetrics(leg);
+    const ev = metrics.codeEv;
+    if (ev !== undefined && ev < 0) {
+        return { eligible: false, reason: `negative EV ${ev.toFixed(1)}% cannot fill scope` };
+    }
+    const market = inferMarketLabel(leg.selection, leg.market).trim().toLowerCase();
+    const isMoneyline = market === 'moneyline' || market === 'ml' || market === 'h2h';
+    if (isMoneyline) {
+        const price = parsePriceOdds(leg.price).americanOdds ?? parsePriceValue(leg.price);
+        if (price !== null && price < 0 && !isMlFavoritePriceAllowed(price, ev)) {
+            return {
+                eligible: false,
+                reason: `chalk price ${price} is worse than ${ML_FAV_MAX_PRICE} without EV edge above ${ML_FAV_CAP_WAIVER_EDGE}%`
+            };
+        }
+    }
+    return { eligible: true };
+}
+
 function renderCriticMetricsLine(leg: ProposedLeg): string {
     const m = resolveLegCodeMetrics(leg);
     const win = m.winProbability !== undefined ? `${(m.winProbability * 100).toFixed(1)}%` : 'n/a';
@@ -513,7 +551,7 @@ function renderManagerPromptCompact(input: ManagerPromptInput, bodyBudget: numbe
         `Round: ${input.round ?? 1}`,
         ''
     ];
-    const footer = 'Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.';
+    const footer = 'Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk. Never accept negative EV to fill scope; a moneyline worse than -220 needs EV edge above 5%. If fewer legs qualify, return a shorter ticket or wageringPass, never a padded or 1-leg parlay.';
     let fallback = '';
     for (let step = 20; step >= 0; step--) {
         const scale = step / 20;
@@ -589,6 +627,7 @@ export function buildManagerPrompt(input: {
             `Game: ${clampText(leg.game || 'unknown game', 180)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
             `Selection: ${clampText(leg.selection || leg.market || leg.row, 220)}`,
             `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
+            renderCriticMetricsLine(leg),
             `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
             `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
             'Game key numbers:',
@@ -600,7 +639,7 @@ export function buildManagerPrompt(input: {
     if (input.managerBrief) {
         lines.push('Manager brief from the prior round:', clampText(input.managerBrief, 1400), '');
     }
-    lines.push('Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.');
+    lines.push('Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk. Never accept negative EV to fill scope; a moneyline worse than -220 needs EV edge above 5%. If fewer legs qualify, return a shorter ticket or wageringPass, never a padded or 1-leg parlay.');
     let basePrompt = lines.join('\n');
     const systemChars = input.systemInstructionChars || 0;
     const finiteCap = typeof input.maxPromptChars === 'number' && input.maxPromptChars > 0
@@ -746,6 +785,19 @@ export function parseManagerDecision(
             : 'decline';
         let reason: string | undefined = clampText(raw.reason ?? raw.rationale, 320);
         let riskAcceptanceReason: string | undefined = clampText(raw.riskAcceptanceReason ?? raw.risk_acceptance_reason ?? raw.acceptanceReason, 320);
+        if (decision === 'accept' && riskAcceptanceReason && isPaddingScopeReason(riskAcceptanceReason)) {
+            decision = 'decline';
+            reason = `Dropped: padding acceptance reason is not valid (${riskAcceptanceReason})`;
+            riskAcceptanceReason = undefined;
+        }
+        if (decision === 'accept') {
+            const eligibility = evaluateParlayLegEligibility(leg);
+            if (!eligibility.eligible) {
+                decision = 'decline';
+                reason = `Dropped: ${eligibility.reason}`;
+                riskAcceptanceReason = undefined;
+            }
+        }
         if (decision === 'accept' && sev === 'high' && !riskAcceptanceReason) {
             decision = 'decline';
             reason = `Declined: high-risk leg accepted without a stated reason (${reason || 'no reason supplied'})`;
@@ -787,6 +839,7 @@ export function parseManagerDecision(
     const parlayHighRisk = accepted.some((d) => d.legId && parlayLegIds.includes(d.legId) && d.severity === 'high');
     let parlayReason = clampText(rawParlay.reason ?? parsed.reason, 400);
     let parlayRiskReason: string | undefined = clampText(rawParlay.riskAcceptanceReason ?? rawParlay.risk_acceptance_reason, 400);
+    if (parlayRiskReason && isPaddingScopeReason(parlayRiskReason)) parlayRiskReason = undefined;
     if (parlayHighRisk && !parlayRiskReason) {
         const legReasons = accepted
             .filter((d) => parlayLegIds.includes(d.legId) && d.severity === 'high' && d.riskAcceptanceReason)
@@ -1157,6 +1210,15 @@ export async function runSeatScopedSynthesis(input: {
                 risk_severity: d.severity
             };
         });
+    const lockedLegIds = picks.map((p) => p.leg_id);
+    const ticketType = picks.length === 0 ? 'none' : picks.length === 1 ? 'single' : picks.length === 2 ? 'double' : 'parlay';
+    const uiTitle = picks.length === 0
+        ? 'No play'
+        : picks.length === 1
+          ? 'Single Wager'
+          : picks.length === 2
+            ? 'Double'
+            : `${picks.length}-Leg Parlay`;
     const droppedRows = [...decision.declined, ...priceRecheck.dropped.map((x) => ({
         legId: x.legId,
         row: x.row,
@@ -1168,19 +1230,27 @@ export async function runSeatScopedSynthesis(input: {
         ? `Seat-scoped verification passed: Risk Critic reviewed ${reviewedLegs} proposed leg(s); Manager accepted ${picks.length}/${input.targetLegs} leg(s) (${picks.map((p) => p.row).join(', ')}); price recheck passed.`
         : `Seat-scoped verification passed as NO PLAY: Risk Critic reviewed ${reviewedLegs} proposed leg(s); Manager accepted 0/${input.targetLegs} leg(s).`;
     const finalAnalysis: any = {
-        ui_title: picks.length > 0 ? `Seat-scoped ${picks.length}-leg parlay` : 'No play',
+        ui_title: uiTitle,
+        ticketType,
         picks,
         legs: picks,
-        parlay: { legIds: finalParlayIds, rows: picks.map((p) => p.row), reason: decision.parlay.reason },
+        parlay: {
+            legIds: lockedLegIds,
+            rows: picks.map((p) => p.row),
+            reason: decision.parlay.reason,
+            legCount: picks.length,
+            ticketType,
+            isParlay: picks.length >= 2
+        },
         reason: decision.parlay.reason,
         managerDecision: decision,
         criticRisks,
         priceRecheck,
         seatScope: {
             targetLegs: input.targetLegs,
-            acceptedLegIds: finalParlayIds,
+            acceptedLegIds: lockedLegIds,
             declined: droppedRows,
-            shortfall: Math.max(0, input.targetLegs - finalParlayIds.length),
+            shortfall: Math.max(0, input.targetLegs - lockedLegIds.length),
             secondRoundUsed,
             managerBrief: secondRoundUsed ? decision.managerBrief : undefined,
             constraints: input.constraints

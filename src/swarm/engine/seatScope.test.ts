@@ -608,3 +608,136 @@ describe('gap-fill prompt', () => {
         expect(prompt).toContain('FULL BOARD ALL GAMES');
     });
 });
+
+describe('parlay leg chalk and negative-EV guard (2026-12-29 16:14Z fixture)', () => {
+    const makeLeg = (
+        legId: string,
+        row: string,
+        selection: string,
+        price: string,
+        ev: number,
+        extra: Partial<ProposedLeg> = {}
+    ): ProposedLeg => ({
+        legId,
+        row,
+        eventId: `evt-${legId}`,
+        game: `Away ${legId} @ Home ${legId}`,
+        market: 'moneyline',
+        selection,
+        price,
+        analystSeat: legId === 'L2' ? 'a2' : 'a1',
+        reason: `${selection} is the Manager's preferred side.`,
+        codeEv: ev,
+        codeKelly: ev > 0 ? 0.01 : 0,
+        ...extra
+    });
+
+    // Exact 16:14Z ticket shape: -10000, -3000, and -2000 moneylines, all negative EV.
+    const LIVE_1614Z_LEGS: ProposedLeg[] = [
+        makeLeg('L1', 'R1', 'ML Michigan St (-10000)', '-10000', -1.2),
+        makeLeg('L2', 'R2', 'ML Kansas St (-3000)', '-3000', -2.4),
+        makeLeg('L3', 'R3', 'ML Northwestern (-2000)', '-2000', -1.8)
+    ];
+    const GOOD_LEG_A = makeLeg('L2', 'R2', 'ML Duke (-150)', '-150', 2.3);
+    const GOOD_LEG_B = makeLeg('L3', 'R3', 'ML Virginia (-120)', '-120', 2.1);
+
+    const criticFor = (legs: ProposedLeg[]) => JSON.stringify({
+        seat: 'critic',
+        legs: legs.map((leg) => ({ legId: leg.legId, row: leg.row, severity: 'low', risks: [] }))
+    });
+
+    const managerFor = (
+        legs: ProposedLeg[],
+        acceptedIds: string[] = legs.map((leg) => leg.legId),
+        paddingIds: string[] = []
+    ) => JSON.stringify({
+        seat: 'manager',
+        targetLegs: 3,
+        decisions: legs.map((leg) => ({
+            legId: leg.legId,
+            row: leg.row,
+            decision: acceptedIds.includes(leg.legId) ? 'accept' : 'decline',
+            reason: acceptedIds.includes(leg.legId) ? 'Accepted.' : 'Declined.',
+            ...(paddingIds.includes(leg.legId)
+                ? { riskAcceptanceReason: 'needed to fill the 3-leg scope' }
+                : {})
+        })),
+        parlay: { legIds: acceptedIds, reason: 'Manager final call.' },
+        needsSecondRound: false
+    });
+
+    const runCase = async (legs: ProposedLeg[], paddingIds: string[] = []) =>
+        runSeatScopedSynthesis({
+            targetLegs: 3,
+            constraints: [],
+            round1Legs: legs,
+            runSeat: async (args) =>
+                args.seat === 'critic'
+                    ? criticFor(legs)
+                    : managerFor(legs, legs.map((leg) => leg.legId), paddingIds)
+        });
+
+    it('drops a -10000 negative-EV leg the Manager accepted and returns the rest without it', async () => {
+        const legs = [LIVE_1614Z_LEGS[0]!, GOOD_LEG_A, GOOD_LEG_B];
+        const result = await runCase(legs);
+        expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L2', 'L3']);
+        expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R2', 'R3']);
+        // L1 is the -10000 leg; only the two good legs survive.
+        const dropped = result.decision.decisions.find((d) => d.legId === 'L1')!;
+        expect(dropped.decision).toBe('decline');
+        expect(dropped.reason).toMatch(/negative EV/i);
+    });
+
+    it('keeps a -3000 leg when its own EV edge is above 5% (waiver path)', async () => {
+        const waiverLeg = makeLeg('L1', 'R1', 'ML Kansas St (-3000)', '-3000', 6.0);
+        const legs = [waiverLeg, GOOD_LEG_A];
+        const result = await runCase(legs);
+        expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L1', 'L2']);
+        expect(result.finalAnalysis.picks[0]!.price).toBe('-3000');
+        expect(result.decision.decisions.find((d) => d.legId === 'L1')!.decision).toBe('accept');
+        expect(result.finalAnalysis.ticketType).toBe('double');
+    });
+
+    it('collapses three bad 16:14Z legs to wageringPass with empty picks instead of a padded ticket', async () => {
+        const result = await runCase(LIVE_1614Z_LEGS, ['L1']);
+        expect(result.finalAnalysis.picks).toEqual([]);
+        expect(result.finalAnalysis.wageringPass).toBe(true);
+        expect(result.finalAnalysis.ticketType).toBe('none');
+        expect(result.finalAnalysis.ui_title).toBe('No play');
+        expect(result.finalAnalysis.parlay.legIds).toEqual([]);
+        expect(result.finalAnalysis.seatScope.shortfall).toBe(3);
+    });
+
+    it('returns a double when two good legs survive, not a single and not a padded triple', async () => {
+        const legs = [GOOD_LEG_A, GOOD_LEG_B, LIVE_1614Z_LEGS[0]!];
+        const result = await runCase(legs);
+        expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L2', 'L3']);
+        expect(result.finalAnalysis.picks).toHaveLength(2);
+        expect(result.finalAnalysis.ticketType).toBe('double');
+        expect(result.finalAnalysis.ui_title).toBe('Double');
+        expect(result.finalAnalysis.parlay).toMatchObject({ legCount: 2, ticketType: 'double', isParlay: true });
+        expect(result.finalAnalysis.wageringPass).toBe(false);
+    });
+
+    it('returns a single wager when one good leg survives', async () => {
+        const legs = [GOOD_LEG_A, LIVE_1614Z_LEGS[0]!, LIVE_1614Z_LEGS[2]!];
+        const result = await runCase(legs);
+        expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L2']);
+        expect(result.finalAnalysis.ticketType).toBe('single');
+        expect(result.finalAnalysis.ui_title).toBe('Single Wager');
+        expect(result.finalAnalysis.ui_title).not.toMatch(/1-leg parlay/i);
+        expect(result.finalAnalysis.parlay).toMatchObject({ legCount: 1, ticketType: 'single', isParlay: false });
+        expect(result.finalAnalysis.wageringPass).toBe(false);
+    });
+
+    it('rejects "needed to fill the 3-leg scope" as an accepted risk reason', async () => {
+        const legs = [GOOD_LEG_A, GOOD_LEG_B];
+        const result = await runCase(legs, ['L2']);
+        const dropped = result.decision.decisions.find((d) => d.legId === 'L2')!;
+        expect(dropped.decision).toBe('decline');
+        expect(dropped.reason).toMatch(/padding acceptance reason/i);
+        expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L3']);
+        expect(result.finalAnalysis.picks.some((p: any) => p.risk_acceptance_reason)).toBe(false);
+        expect(result.finalAnalysis.ticketType).toBe('single');
+    });
+});
