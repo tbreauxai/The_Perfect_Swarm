@@ -390,9 +390,50 @@ export async function recordRejectedJudgmentV2(
 }
 
 /**
+ * Per-game beta validation rejection (after the one in-run analyst retry): terminal v2 rejection
+ * with the same semantics as recordRejectedJudgmentV2's second failure. Never status 'judge_failed'.
+ */
+export async function recordValidationRejectedGameJudgment(
+  cfg: SupabaseConfig,
+  game: SlateGame,
+  failure: Record<string, any>,
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
+): Promise<void> {
+  const rawReason = failure?.reason ?? failure?.judgment_error ?? 'analyst_invalid: unknown';
+  const reason = (String(rawReason ?? '').trim() || 'analyst_invalid: unknown').slice(0, 1000);
+  const rawAttempts = Number(failure?.judgment_attempts ?? failure?.attempts);
+  const judgmentAttempts = Number.isFinite(rawAttempts) && rawAttempts > 0 ? Math.floor(rawAttempts) : JUDGMENT_V2_MAX_FAILURES;
+  const row: Record<string, any> = {
+    ...v2BaseRow(game),
+    workflow_id: null,
+    judge_source: 'swarm',
+    likely_winner: null,
+    total_lean: 'none',
+    arguments: [],
+    invalidation_conditions: [],
+    judged_at: new Date().toISOString(),
+    data_as_of: new Date().toISOString(),
+    model_snapshot: {
+      per_game_beta: {
+        status: 'validation_failed',
+        ...failure,
+        reason
+      }
+    },
+    side: 'pass',
+    validation_flag: 'validation_failed',
+    judgment_error: reason,
+    judgment_attempts: judgmentAttempts,
+    rejudge_count: JUDGMENT_V2_MAX_FAILURES
+  };
+  await postJudgmentRow(cfg, row, fetchFn, signal);
+}
+
+/**
  * Per-game beta failure/not-run persistence: stores the outcome on the game's own row before the
  * loop moves on. The row status uses the allowed 'judge_failed' value; model_snapshot.per_game_beta.status
- * carries either 'failed' or 'not_run' plus the stop reason. Only existing columns are used.
+ * carries either 'failed' or 'not_run' plus the stop reason. judgment_error is always non-null.
  */
 export async function recordFailedGameJudgment(
   cfg: SupabaseConfig,
@@ -405,6 +446,14 @@ export async function recordFailedGameJudgment(
   const inputs = ['swarm_intelligence'];
   if (game.oddsSnapshot) inputs.push('odds');
   if (game.weatherSnapshot) inputs.push('weather');
+  const rawReason = failure?.reason ?? failure?.stop_reason ?? failure?.status ?? 'unknown_failure';
+  const reason = (String(rawReason ?? '').trim() || 'unknown_failure').slice(0, 1000);
+  const rawAttempts = Number(failure?.judgment_attempts ?? failure?.attempts);
+  const judgmentAttempts = Number.isFinite(rawAttempts) ? Math.max(0, Math.floor(rawAttempts)) : 1;
+  const isValidationRejection =
+    failure?.validation_flag === 'validation_failed' ||
+    failure?.validation === true ||
+    /^analyst_invalid:/i.test(reason);
   const row: Record<string, any> = {
     game_date: game.gameDate,
     sport: game.sport,
@@ -420,10 +469,14 @@ export async function recordFailedGameJudgment(
     status: 'judge_failed',
     judged_at: new Date().toISOString(),
     data_as_of: new Date().toISOString(),
+    judgment_error: reason,
+    judgment_attempts: judgmentAttempts,
+    ...(isValidationRejection ? { validation_flag: 'validation_failed' } : {}),
     model_snapshot: {
       per_game_beta: {
         status: 'failed',
-        ...failure
+        ...failure,
+        reason
       }
     }
   };

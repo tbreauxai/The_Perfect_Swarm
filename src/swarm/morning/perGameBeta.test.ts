@@ -794,6 +794,86 @@ describe('morning per-game beta', () => {
     expect(write?.side).toBe('home');
   });
 
+  it('retries a v2 analyst total-cap rejection once and finishes when the retry passes', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1']);
+    const bad = {
+      side: 'home',
+      projMargin: 4,
+      projTotal: 75,
+      totalLean: 'over',
+      confidence: 0.6,
+      reasons: ['off market total']
+    };
+    const good = { ...bad, projTotal: 48 };
+    let analystCalls = 0;
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'analyst') {
+        analystCalls += 1;
+        return { raw: analystCalls === 1 ? bad : good, provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tokens: 10, durationMs: 1 };
+      }
+      return { raw: { agreed: true, reason: 'ok' }, provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens: 5, durationMs: 1 };
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: { ...BASE_ENV, JUDGMENT_SCHEMA_V2: 'true' },
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+
+    expect(analystCalls).toBe(2);
+    expect(result.perGameBeta?.finished).toBe(1);
+    expect(result.perGameBeta?.failed).toBe(0);
+    expect(result.errors).toEqual([]);
+    const write = capture.writes.find((w) => w.body?.event_id === 'nfl-g1')?.body;
+    expect(write?.status).toBe('judged');
+    expect(write?.validation_flag).toBeNull();
+    expect(write?.proj_total).toBe(48);
+  });
+
+  it('persists a second v2 analyst total-cap rejection as a validation rejection with the reason', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1']);
+    const bad = {
+      side: 'home',
+      projMargin: 4,
+      projTotal: 75,
+      totalLean: 'over',
+      confidence: 0.6,
+      reasons: ['off market total']
+    };
+    let analystCalls = 0;
+    let criticCalls = 0;
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'analyst') {
+        analystCalls += 1;
+        return { raw: bad, provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tokens: 10, durationMs: 1 };
+      }
+      criticCalls += 1;
+      return { raw: { agreed: true, reason: 'ok' }, provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens: 5, durationMs: 1 };
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: { ...BASE_ENV, JUDGMENT_SCHEMA_V2: 'true' },
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+
+    expect(analystCalls).toBe(2);
+    expect(criticCalls).toBe(0);
+    expect(result.perGameBeta?.finished).toBe(0);
+    expect(result.perGameBeta?.failed).toBe(1);
+    const write = capture.writes.find((w) => w.body?.event_id === 'nfl-g1')?.body;
+    expect(write?.status).not.toBe('judge_failed');
+    expect(write?.side).toBe('pass');
+    expect(write?.validation_flag).toBe('validation_failed');
+    expect(typeof write?.judged_at).toBe('string');
+    expect(write?.judgment_error).toContain('total_vs_market');
+    expect(write?.judgment_attempts).toBe(2);
+    expect(write?.model_snapshot?.per_game_beta?.status).toBe('validation_failed');
+    expect(write?.model_snapshot?.per_game_beta?.reason).toContain('total_vs_market');
+  });
+
   it('keeps the default morning path and afternoon path unchanged when beta is off', async () => {
     const { fetchFn } = mockMorningFetch(['nfl-g1']);
     let captured: any = null;
