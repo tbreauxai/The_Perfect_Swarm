@@ -37,6 +37,7 @@ import {
   fetchPregameLearningContext,
   querySupabase,
   recordFailedGameJudgment,
+  recordValidationRejectedGameJudgment,
   upsertGameJudgment,
   upsertGameJudgmentV2,
   type PregameLearningContext,
@@ -735,34 +736,39 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     let failureError: any = null;
 
     // Fresh context for every game. Analyst and critic share only this game's row.
-    const analystContext = new SwarmContext();
     const analystPrompt = buildPerGameAnalystPrompt(row, { v2, factors });
-    try {
-      analyst = await runSeat({
-        seat: 'analyst',
-        role: PER_GAME_ANALYST_ROLE,
-        provider: PER_GAME_ANALYST_PROVIDER,
-        model: PER_GAME_ANALYST_MODEL,
-        fallbackModels: PER_GAME_ANALYST_FALLBACKS.map((fb) => ({ provider: fb.provider, model: fb.modelName })),
-        prompt: analystPrompt,
-        systemInstruction: ANALYST_SYSTEM,
-        env,
-        context: analystContext,
-        signal,
-        gameId: game.eventId,
-        seatCallTracker
-      });
-      const analystProvider = analyst.provider || PER_GAME_ANALYST_PROVIDER;
-      const analystModel = analyst.model || PER_GAME_ANALYST_MODEL;
+    const runAnalystAttempt = (context: SwarmContext) => runSeat({
+      seat: 'analyst',
+      role: PER_GAME_ANALYST_ROLE,
+      provider: PER_GAME_ANALYST_PROVIDER,
+      model: PER_GAME_ANALYST_MODEL,
+      fallbackModels: PER_GAME_ANALYST_FALLBACKS.map((fb) => ({ provider: fb.provider, model: fb.modelName })),
+      prompt: analystPrompt,
+      systemInstruction: ANALYST_SYSTEM,
+      env,
+      context,
+      signal,
+      gameId: game.eventId,
+      seatCallTracker
+    });
+    const applyAnalystResult = (result: PerGameSeatResult) => {
+      analyst = result;
+      const analystProvider = result.provider || PER_GAME_ANALYST_PROVIDER;
+      const analystModel = result.model || PER_GAME_ANALYST_MODEL;
       lastProviderAnswered = providerLabel(analystProvider, analystModel);
       providersAnswered.add(analystProvider);
       analystReport = {
         seat: 'analyst',
         provider: analystProvider,
         model: analystModel,
-        tokens: analyst.tokens ?? 0,
-        durationMs: analyst.durationMs ?? 0
+        tokens: (analystReport?.tokens ?? 0) + (result.tokens ?? 0),
+        durationMs: (analystReport?.durationMs ?? 0) + (result.durationMs ?? 0)
       };
+    };
+    const analystContext = new SwarmContext();
+    let analystAttempts = 1;
+    try {
+      applyAnalystResult(await runAnalystAttempt(analystContext));
     } catch (err: any) {
       failureStage = 'analyst';
       failureReason = String(err?.message || err || 'analyst failed');
@@ -772,38 +778,85 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     }
     collectSeatAttempts(analystContext, 'analyst', PER_GAME_ANALYST_ROLE, analystReport, PER_GAME_ANALYST_MODEL);
 
+    const parseAnalystRaw = (raw: unknown): any => {
+      if (v2) {
+        const parsedV2 = parseAndValidateJudgeOutputV2(raw, game, { factors });
+        if (parsedV2.ok === false) {
+          const f = parsedV2 as { reason: string; detail?: string };
+          throw new Error(`analyst_invalid: ${f.reason}${f.detail ? `: ${f.detail}` : ''}`);
+        }
+        return (parsedV2 as { judgment: any }).judgment;
+      }
+      const detailed = parseAndValidateJudgeOutputWithError(
+        raw,
+        game.homeTeam,
+        game.awayTeam,
+        game.sport,
+        null,
+        { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null }
+      );
+      if (!detailed.output) {
+        throw new Error(`analyst_invalid: ${detailed.error || 'judge output malformed'}`);
+      }
+      return detailed.output;
+    };
+
     let judgment: any = null;
+    let validationRejectedFailure: Record<string, any> | null = null;
     if (!failureStage) {
       try {
-        if (v2) {
-          const parsedV2 = parseAndValidateJudgeOutputV2(analyst!.raw, game, { factors });
-          if (parsedV2.ok === false) {
-            const f = parsedV2 as { reason: string; detail?: string };
-            throw new Error(`analyst_invalid: ${f.reason}${f.detail ? `: ${f.detail}` : ''}`);
-          }
-          judgment = (parsedV2 as { judgment: any }).judgment;
-        } else {
-          const detailed = parseAndValidateJudgeOutputWithError(
-            analyst!.raw,
-            game.homeTeam,
-            game.awayTeam,
-            game.sport,
-            null,
-            { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null }
-          );
-          if (!detailed.output) {
-            throw new Error(`analyst_invalid: ${detailed.error || 'judge output malformed'}`);
-          }
-          judgment = detailed.output;
-        }
+        judgment = parseAnalystRaw(analyst!.raw);
       } catch (err: any) {
-        failureStage = 'analyst';
-        failureReason = String(err?.message || err || 'analyst output invalid');
-        failureProvider = lastProviderAnswered || providerLabel(PER_GAME_ANALYST_PROVIDER, PER_GAME_ANALYST_MODEL);
+        const validationReason = String(err?.message || err || 'analyst output invalid');
+        if (!/^analyst_invalid:/i.test(validationReason)) {
+          failureStage = 'analyst';
+          failureReason = validationReason;
+          failureProvider = lastProviderAnswered || providerLabel(PER_GAME_ANALYST_PROVIDER, PER_GAME_ANALYST_MODEL);
+        } else {
+          // A validation rejection retries the same analyst seat once; caps and thinking settings stay unchanged.
+          console.warn(`[Morning Per-Game Beta] analyst validation failed event=${game.eventId}: ${validationReason}; retrying once`);
+          const retryContext = new SwarmContext();
+          analystAttempts = 2;
+          let retryAnalyst: PerGameSeatResult | null = null;
+          try {
+            retryAnalyst = await runAnalystAttempt(retryContext);
+            applyAnalystResult(retryAnalyst);
+          } catch (retryErr: any) {
+            failureStage = 'analyst';
+            failureReason = String(retryErr?.message || retryErr || 'analyst failed');
+            failureProvider = String(retryErr?.providerUsed || lastProviderAnswered || providerLabel(PER_GAME_ANALYST_PROVIDER, PER_GAME_ANALYST_MODEL));
+            failureError = retryErr;
+            lastProviderAnswered = lastProviderAnswered ?? failureProvider;
+          }
+          collectSeatAttempts(retryContext, 'analyst', PER_GAME_ANALYST_ROLE, analystReport, PER_GAME_ANALYST_MODEL);
+          if (!failureStage && retryAnalyst) {
+            try {
+              judgment = parseAnalystRaw(retryAnalyst.raw);
+            } catch (retryValidationErr: any) {
+              const retryValidationReason = String(retryValidationErr?.message || retryValidationErr || 'analyst output invalid');
+              failureReason = retryValidationReason;
+              failureProvider = lastProviderAnswered || providerLabel(PER_GAME_ANALYST_PROVIDER, PER_GAME_ANALYST_MODEL);
+              if (v2) {
+                validationRejectedFailure = {
+                  reason: retryValidationReason,
+                  stage: 'analyst',
+                  validation_flag: 'validation_failed',
+                  attempts: analystAttempts,
+                  last_provider_answered: lastProviderAnswered,
+                  provider_used: failureProvider,
+                  tokens: analystReport?.tokens ?? 0,
+                  duration_ms: Math.max(0, now() - gameStartedAt)
+                };
+              } else {
+                failureStage = 'analyst';
+              }
+            }
+          }
+        }
       }
     }
 
-    if (!failureStage) {
+    if (!failureStage && !validationRejectedFailure) {
       const criticContext = new SwarmContext();
       const criticPrompt = buildPerGameCriticPrompt(row, analyst!.raw);
       try {
@@ -846,6 +899,39 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     }
 
     const durationMs = Math.max(0, now() - gameStartedAt);
+    if (validationRejectedFailure) {
+      failed += 1;
+      const providerUsed = failureProvider || lastProviderAnswered || 'none';
+      validationRejectedFailure.tokens = (analystReport?.tokens ?? 0) + (criticReport?.tokens ?? 0);
+      validationRejectedFailure.duration_ms = durationMs;
+      errors.push({ eventId: game.eventId, error: `analyst_failed: ${failureReason}` });
+      skippedGames.push({ eventId: game.eventId, reason: 'judge_error' });
+      if (preserveOnFailure === true) {
+        console.warn(`[Morning Per-Game Beta] kept existing judgment row event=${game.eventId}; validation rejection not written for replacement`);
+      } else if (cfg) {
+        try {
+          await recordValidationRejectedGameJudgment(cfg, game, validationRejectedFailure, fetchFn, signal);
+        } catch (persistErr: any) {
+          console.error(`[Morning Per-Game Beta] failed to record validation rejection event=${game.eventId}: ${persistErr?.message || persistErr}`);
+          errors.push({ eventId: game.eventId, error: `failure_record_failed: ${persistErr?.message || persistErr}` });
+        }
+      }
+      reports.push({
+        eventId: game.eventId,
+        matchup: `${game.awayTeam} @ ${game.homeTeam}`,
+        status: 'failed',
+        providerUsed,
+        providers: [providerUsed],
+        tokens: validationRejectedFailure.tokens,
+        durationMs,
+        criticAgreed,
+        ...(analystReport ? { analyst: analystReport } : {}),
+        reason: failureReason,
+        stage: 'analyst',
+        lastProviderAnswered
+      });
+      continue;
+    }
     if (failureStage) {
       failed += 1;
       const providerUsed = failureProvider || lastProviderAnswered || 'none';
@@ -855,9 +941,10 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       const failureRecord = {
         reason: failureReason,
         stage: failureStage,
+        attempts: analystAttempts,
         last_provider_answered: lastProviderAnswered,
         provider_used: providerUsed,
-        tokens: (analyst?.tokens ?? 0) + (critic?.tokens ?? 0),
+        tokens: (analystReport?.tokens ?? 0) + (criticReport?.tokens ?? 0),
         duration_ms: durationMs
       };
       await persistFailure(game, failureRecord, durationMs, gameStartedAt, preserveOnFailure === true);
@@ -893,6 +980,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
             status: 'not_run',
             reason: notRunReason,
             stage: failureStage,
+            attempts: 0,
             last_provider_answered: lastProviderAnswered,
             provider_used: 'none',
             tokens: 0,

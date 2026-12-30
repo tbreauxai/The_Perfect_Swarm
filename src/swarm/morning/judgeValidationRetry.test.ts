@@ -5,6 +5,7 @@ import {
   createMorningClaimStore,
   MORNING_JUDGE_VALIDATION_RETRY_MAX
 } from './index.ts';
+import { recordFailedGameJudgment } from './supabase.ts';
 
 const espnEvent = (id: string) => ({
   id,
@@ -160,6 +161,42 @@ describe('AG1 morning judge validation retry', () => {
     expect(result.errors).toEqual([]);
     expect(result.judged).toBe(1);
     expect(warn.mock.calls.some((c) => String(c[0]).includes('validation retry passed'))).toBe(true);
+  });
+
+  it('recordFailedGameJudgment always writes a non-null judgment_error and an attempt count', async () => {
+    const writes: any[] = [];
+    const fetchFn = vi.fn().mockImplementation(async (url: string, init?: any) => {
+      if (String(url).includes('game_judgments') && init?.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)));
+      }
+      return new Response(null, { status: 201 });
+    }) as any;
+    const cfg = { supabaseUrl: 'https://mock.supabase.co', supabaseServiceKey: 's' };
+    const game: any = {
+      eventId: 'g1',
+      sport: 'americanfootball_nfl',
+      league: 'nfl',
+      homeTeam: 'Home g1',
+      awayTeam: 'Away g1',
+      commenceTime: '2026-10-15T18:00:00Z',
+      gameDate: '2026-10-15',
+      oddsSnapshot: null,
+      weatherSnapshot: null
+    };
+
+    await recordFailedGameJudgment(cfg, game, { reason: 'x'.repeat(1500), stage: 'analyst', attempts: 2 }, fetchFn, undefined, true);
+    await recordFailedGameJudgment(cfg, game, { stage: 'analyst' }, fetchFn, undefined, true);
+    await recordFailedGameJudgment(cfg, game, { reason: 'analyst_invalid: total_vs_market: over cap', stage: 'analyst', attempts: 2 }, fetchFn, undefined, true);
+
+    expect(writes).toHaveLength(3);
+    expect(writes[0].status).toBe('judge_failed');
+    expect(writes[0].judgment_error).toHaveLength(1000);
+    expect(writes[0].judgment_attempts).toBe(2);
+    expect(writes[1].judgment_error).toBeTruthy();
+    expect(writes[1].judgment_error).not.toBeNull();
+    expect(writes[1].judgment_attempts).toBe(1);
+    expect(writes[2].validation_flag).toBe('validation_failed');
+    expect(writes[2].judgment_error).toContain('total_vs_market');
   });
 
   it('v2 falls back to one rejected row after both attempts fail and logs both errors', async () => {
