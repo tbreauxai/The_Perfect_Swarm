@@ -1,3 +1,21 @@
+# Game Judgment 2026-12-29 Repair Tool
+
+Branch `docs/repair-game-judgments-2026-12-29` from main `7b7b0128` (#533).
+
+## What changed
+- `scripts/repair-game-judgments-2026-12-29.ts`: documented one-off historical tool. The header records that the 7-row repair was applied on 2026-12-30 through the connected Supabase SQL tool on `uthqgfryvdyccvhosfpu` with the guarded two-field update. The script is idempotent, dry-run by default, and warns not to run `--apply` against an already-repaired table.
+
+## Verification
+- Live read-only SQL check: `2026-12-29` has 100 rows with 0 blank validation-failure rows; `2026-12-30` has 65 rows with 0 blank.
+- Script dry run against live repaired row values printed `Candidate rows ... 0` and `Nothing to repair. Idempotent no-op.` No `--apply` run.
+- `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
+- No schema change, migration, deploy, other-date touch, odds pull, provider call, or swarm run.
+
+## Open
+- `judgment_attempts` remains `0` on the 7 repaired rows because no row recorded a real attempt count. This is unresolved and not invented.
+
+---
+
 # Seat Wall Clock Budget
 
 Branch `fix/seat-wall-clock-budget` from main `aa2bd415` (#528).

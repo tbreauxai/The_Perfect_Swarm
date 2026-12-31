@@ -1,3 +1,27 @@
+# Game Judgment 2026-12-29 Repair Tool (2026-12-30)
+
+Branch: `docs/repair-game-judgments-2026-12-29` from main `7b7b0128` (#533). One-off historical tool only. No live fix, schema change, migration, deploy, odds pull, provider call, or swarm run.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Verified project ref `uthqgfryvdyccvhosfpu`; live `2026-12-29` has 100 rows with 0 blank validation-failure rows; `2026-12-30` has 65 rows with 0 blank.
+- [x] Confirmed the 7 repaired rows keep `judgment_attempts = 0` because no real attempt count was recorded; unresolved and not invented.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Added `scripts/repair-game-judgments-2026-12-29.ts` as documented one-off tool; header records the 2026-12-30 SQL repair, guard, dry-run default, idempotency, and no `--apply` warning.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Re-ran dry run read-only on live repaired row values; printed `Candidate rows ... 0` and `Nothing to repair. Idempotent no-op.`
+- [x] Live read-only SQL check: `2026-12-29` 100 rows, 0 blank; `2026-12-30` 65 rows, 0 blank. No `--apply` run.
+- [x] `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `walkthrough.md` and this checklist.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit, push branch, open PR; no merge or deploy. `judgment_attempts = 0` remains unresolved; no real count recorded.
+
+---
+
 # Seat Wall Clock Budget (2026-12-29)
 
 Branch: `fix/seat-wall-clock-budget` from main `aa2bd415` (#528). No model, thinking, output cap, provider timeout, page packing, prompt, retry, env, flag, migration, parlay, or gate change.
