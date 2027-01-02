@@ -105,7 +105,7 @@ function buildPagedPickableSlateBlock(shortlist: ProposerShortlistResult): strin
   if (shortlist.bypassed) return '';
   if (shortlist.offeredRowIds.length === 0) {
     return (
-      'Pickable Slate (no gate-eligible rows: no_gate_eligible_rows; no row is pickable):\n(none)\n\n' +
+      'Pickable Slate (no gate-eligible rows: no_gate_eligible_rows):\n(none)\n\n' +
       'Every row below is context only and NOT pickable. Do not emit any pick.'
     );
   }
