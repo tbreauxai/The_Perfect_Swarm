@@ -256,6 +256,61 @@ describe('paged proposer path uses the gate-aware shortlist', () => {
     expect(a2Offered).toEqual(a1.pages.map((page) => offeredRowIdsFromPrompt(page.prompt)));
   });
 
+  it('forces paging on a snapshot with zero gate-eligible rows and keeps proposer pages with no pickable rows', () => {
+    const games = makeGames();
+    const failingMath = {
+      R1: {
+        market: 'SPR',
+        side: 'home',
+        p_final: 0.56,
+        ev_percentage: 2.4,
+        price_american: -110,
+        model_spread_a: 0,
+        edge_withheld: 'model_disagrees_market',
+      },
+    };
+    const snapshot = makeSnapshot({ games, rowMath: failingMath });
+    const board = buildSnapshotBoardFreshness(snapshot, { now: NOW, slateDate: DATE });
+    const lessonsBlock = [
+      'Jarvis Shadow Lessons (zero-eligible paging test)',
+      'Rules:',
+      ...Array.from({ length: 200 }, (_, index) => `- [RULE-ZERO-${index}] ${'x'.repeat(200)}`),
+    ].join('\n');
+    const raw = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, lessonsBlock, board);
+    expect(raw.prompt.length).toBeGreaterThan(32000);
+
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a1',
+      role: 'Quant Proposer',
+      lessonsBlock,
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      raw,
+      boardFreshness: board,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.fit.strategy).toBe('paged');
+    expect(fit.pages.length).toBeGreaterThan(1);
+
+    const boardPages = fit.pages.filter((page) => page.prompt.includes('\n\nGame Slate:\n'));
+    expect(boardPages.length).toBeGreaterThan(0);
+    for (const page of fit.pages) {
+      expect(offeredRowIdsFromPrompt(page.prompt)).toEqual([]);
+    }
+    for (const page of boardPages) {
+      expect(page.prompt).toContain('Pickable Slate (no gate-eligible rows: no_gate_eligible_rows)');
+      expect(page.prompt).not.toContain('Pickable Slate (ONLY these gate-passing rows are offered');
+    }
+
+    // The raw prompt and the paged pages use the same zero-eligible words.
+    expect(raw.prompt).toContain('(no gate-eligible rows: no_gate_eligible_rows)');
+    const joined = fit.pages.map((page) => page.prompt).join('\n');
+    for (const game of games) {
+      expect(joined).toContain(`=== GAME DOSSIER: ${game.id} ===`);
+    }
+  });
+
   it('short-circuits a paged board with zero gate-eligible rows to no_play no_gate_eligible_rows before any seat call', async () => {
     const games = makeGames();
     const failingMath = {
